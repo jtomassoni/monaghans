@@ -4,29 +4,19 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import { RRule } from 'rrule';
 import { 
   format, 
-  startOfMonth, 
-  endOfMonth, 
-  startOfWeek, 
-  endOfWeek, 
   addDays, 
-  isSameMonth, 
   isSameDay, 
   addMonths, 
   subMonths,
-  startOfDay,
-  endOfDay,
-  eachDayOfInterval,
   addWeeks,
   subWeeks,
-  getHours,
-  getMinutes,
-  isSameWeek,
   isWithinInterval
 } from 'date-fns';
 import { FaMicrophone, FaBrain, FaCalendarAlt, FaUtensils, FaBeer, FaTable, FaCalendarWeek, FaDice, FaBullhorn, FaClock, FaCalendarDay, FaTv } from 'react-icons/fa';
 import { FaFootball } from 'react-icons/fa6';
 import { HiChevronLeft, HiChevronRight } from 'react-icons/hi';
 import { parseMountainTimeDate, getMountainTimeDateString, getMountainTimeToday, getMountainTimeNow, getCompanyTimezoneSync, getCompanyTimezoneDateString, parseDateTimeLocalAsCompanyTimezone } from '@/lib/timezone';
+import { companyClock, companyDayEnd, companyDayInstant, companyDayLabel, companyMonthGridDateStrings, companyWeekDateStrings, eachDateString, formatDateString } from '@/lib/company-calendar';
 import { showToast } from '@/components/toast';
 import { isFootballGameEvent } from '@/lib/football-games';
 import { isTvGameEvent, tvGameTeamFromEvent } from '@/lib/tv-game-schedule';
@@ -374,15 +364,16 @@ export default function CalendarView({ events, specials, announcements = [], bus
     }
   };
 
-  const monthStart = startOfMonth(currentDate);
-  const monthEnd = endOfMonth(currentDate);
-  const calendarStart = startOfWeek(monthStart);
-  const calendarEnd = endOfWeek(monthEnd);
+  const monthDateStrings = companyMonthGridDateStrings(currentDate, companyTimezone);
+  const calendarStart = companyDayInstant(monthDateStrings[0], companyTimezone);
+  const calendarEnd = companyDayEnd(monthDateStrings[monthDateStrings.length - 1], companyTimezone);
 
-  const weekStart = startOfWeek(currentDate);
-  const weekEnd = endOfWeek(currentDate);
-  const dayStart = startOfDay(currentDate);
-  const dayEnd = endOfDay(currentDate);
+  const weekDateStrings = companyWeekDateStrings(currentDate, companyTimezone);
+  const weekStart = companyDayInstant(weekDateStrings[0], companyTimezone);
+  const weekEnd = companyDayEnd(weekDateStrings[6], companyTimezone);
+  const dayDateString = getCompanyTimezoneDateString(currentDate, companyTimezone);
+  const dayStart = companyDayInstant(dayDateString, companyTimezone);
+  const dayEnd = companyDayEnd(dayDateString, companyTimezone);
 
   // Get today's date in Mountain Time for comparison
   const todayMT = getMountainTimeToday();
@@ -397,16 +388,13 @@ export default function CalendarView({ events, specials, announcements = [], bus
       // For day view, check if the dates match
       return currentDateStr === todayMTStr;
     } else if (viewMode === 'week') {
-      // For week view, check if today falls within the current week
-      const currentWeekStart = startOfWeek(currentDate);
-      const currentWeekEnd = endOfWeek(currentDate);
-      return todayMT >= currentWeekStart && todayMT <= currentWeekEnd;
+      return weekDateStrings.includes(todayMTStr);
     } else if (viewMode === 'month') {
       // For month view, check if we're viewing the current month
-      return isSameMonth(currentDate, todayMT);
+      return currentDateStr.slice(0, 7) === todayMTStr.slice(0, 7);
     }
     return false;
-  }, [viewMode, currentDate, todayMT]);
+  }, [viewMode, currentDate, todayMT, weekDateStrings]);
 
   // Get button text based on view mode
   const getTodayButtonText = () => {
@@ -422,6 +410,8 @@ export default function CalendarView({ events, specials, announcements = [], bus
   // Generate all calendar items
   const getAllItems = useMemo(() => {
     const items: CalendarItem[] = [];
+    const onCompanyDay = (instant: Date) =>
+      companyDayInstant(getCompanyTimezoneDateString(instant, companyTimezone), companyTimezone);
     let rangeStart: Date;
     let rangeEnd: Date;
     
@@ -430,10 +420,10 @@ export default function CalendarView({ events, specials, announcements = [], bus
       rangeEnd = dayEnd;
     } else if (viewMode === 'week') {
       rangeStart = weekStart;
-      rangeEnd = endOfDay(weekEnd);
+      rangeEnd = weekEnd;
     } else {
       rangeStart = calendarStart;
-      rangeEnd = endOfDay(calendarEnd);
+      rangeEnd = calendarEnd;
     }
 
     // Process events - use localEvents to ensure we have the latest data
@@ -628,10 +618,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
             console.error('Failed to parse RRule:', ruleToUse, parseError);
             // Fallback: show just the initial event if it's in range
             if (isWithinInterval(startDate, { start: rangeStart, end: rangeEnd })) {
-              const eventDay = startOfDay(startDate);
               items.push({
                 ...event,
-                date: eventDay,
+                date: onCompanyDay(startDate),
               });
             }
             return; // Skip processing this event
@@ -654,9 +643,7 @@ export default function CalendarView({ events, specials, announcements = [], bus
           // Filter out occurrences that are before the original start date (to respect the event's start)
           // Compare at start of day to avoid timezone/time component issues
           const occurrences = allOccurrences.filter(occ => {
-            const occStartOfDay = startOfDay(occ);
-            const eventStartOfDay = startOfDay(startDate);
-            return occStartOfDay >= eventStartOfDay;
+            return getCompanyTimezoneDateString(occ, companyTimezone) >= getCompanyTimezoneDateString(startDate, companyTimezone);
           });
           
           // Debug logging for recurring events (development only)
@@ -687,11 +674,11 @@ export default function CalendarView({ events, specials, announcements = [], bus
           // Always include the initial event occurrence if it's in the visible range
           // This ensures the first occurrence appears even if RRule calculation misses it
           if (isWithinInterval(startDate, { start: rangeStart, end: rangeEnd })) {
-            const startDateStr = format(startDate, 'yyyy-MM-dd');
+            const startDateStr = getCompanyTimezoneDateString(startDate, companyTimezone);
             if (!exceptions.includes(startDateStr)) {
               // Check if the initial occurrence wasn't already added by the RRule
               const alreadyIncluded = occurrences.some(occ => 
-                format(occ, 'yyyy-MM-dd') === startDateStr
+                getCompanyTimezoneDateString(occ, companyTimezone) === startDateStr
               );
               if (!alreadyIncluded) {
                 occurrences.unshift(startDate);
@@ -701,7 +688,7 @@ export default function CalendarView({ events, specials, announcements = [], bus
           
           occurrences.forEach((occurrence) => {
             // Skip if this occurrence is in the exceptions list
-            const occurrenceDateStr = format(occurrence, 'yyyy-MM-dd');
+            const occurrenceDateStr = getCompanyTimezoneDateString(occurrence, companyTimezone);
             if (exceptions.includes(occurrenceDateStr)) {
               return;
             }
@@ -805,12 +792,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
               eventEnd = createMountainTimeDate(eventStartMTYear, eventStartMTMonth - 1, eventStartMTDay, originalEndHours, originalEndMinutes, originalEndSeconds || 0);
             }
 
-            // Normalize to start of day to ensure correct day assignment
-            const eventDay = startOfDay(eventStart);
-
             items.push({
               ...event,
-              date: eventDay,
+              date: onCompanyDay(eventStart),
               startDateTime: eventStart.toISOString(),
               endDateTime: eventEnd?.toISOString() || null,
             });
@@ -824,21 +808,17 @@ export default function CalendarView({ events, specials, announcements = [], bus
           });
           // Fallback: show just the initial event if it's in range
           if (isWithinInterval(startDate, { start: rangeStart, end: rangeEnd })) {
-            // Normalize to start of day to ensure correct day assignment
-            const eventDay = startOfDay(startDate);
             items.push({
               ...event,
-              date: eventDay,
+              date: onCompanyDay(startDate),
             });
           }
         }
       } else {
         if (isWithinInterval(startDate, { start: rangeStart, end: rangeEnd })) {
-          // Normalize to start of day to ensure correct day assignment
-          const eventDay = startOfDay(startDate);
           items.push({
             ...event,
-            date: eventDay,
+            date: onCompanyDay(startDate),
           });
         }
       }
@@ -875,75 +855,45 @@ export default function CalendarView({ events, specials, announcements = [], bus
         }
         
         const startDate = startDateStr ? parseMountainTimeDate(startDateStr) : null;
-        const endDate = endDateStr ? parseMountainTimeDate(endDateStr) : null;
 
         if (appliesOn.length > 0) {
-          // Weekly recurring food special (e.g. Taco Tuesday). Show on matching
-          // days of the week within the visible range, optionally bounded by a
-          // start/end date range. Mirrors the drink special logic below.
-          let date = new Date(rangeStart);
-          while (date <= rangeEnd) {
-            const dateStr = getMountainTimeDateString(date);
-            const dateInCompanyTz = parseMountainTimeDate(dateStr);
-            const dayName = dateInCompanyTz.toLocaleDateString('en-US', {
-              weekday: 'long',
-              timeZone: companyTimezone,
-            });
-
+          const rangeDates = eachDateString(
+            getCompanyTimezoneDateString(rangeStart, companyTimezone),
+            getCompanyTimezoneDateString(rangeEnd, companyTimezone)
+          );
+          for (const dateStr of rangeDates) {
+            const dayName = companyDayLabel(dateStr).weekdayLong;
             const matchesDay = appliesOn.some(
               (day: string) => day.trim().toLowerCase() === dayName.toLowerCase()
             );
             const withinStart = !startDateStr || dateStr >= startDateStr;
             const withinEnd = !endDateStr || dateStr <= endDateStr;
-
-            if (matchesDay && withinStart && withinEnd && isWithinInterval(date, { start: rangeStart, end: rangeEnd })) {
+            if (matchesDay && withinStart && withinEnd) {
               items.push({
                 ...special,
-                date: startOfDay(new Date(date)),
+                date: companyDayInstant(dateStr, companyTimezone),
               });
             }
-            date = addDays(date, 1);
           }
         } else if (startDate && startDateStr) {
           // Use date strings directly for comparison (already in Mountain Time format)
           // Both startDate and endDate were parsed from date strings, so we can compare the strings directly
           const isSingleDay = !endDateStr || startDateStr === endDateStr;
           
-          if (isSingleDay) {
-            // Single-day special: check if the date string matches any day in the visible range
-            // This is more reliable than using isWithinInterval which can have timezone issues
-            let date = new Date(rangeStart);
-            const rangeEndDate = new Date(rangeEnd);
-            
-            while (date <= rangeEndDate) {
-              const dayDateStr = getMountainTimeDateString(date);
-              // Compare date strings directly to avoid timezone issues
-              if (dayDateStr === startDateStr) {
-                items.push({
-                  ...special,
-                  date: parseMountainTimeDate(dayDateStr),
-                });
-                break; // Found the matching day, no need to continue
-              }
-              date = addDays(date, 1);
-            }
-          } else {
-            // Multi-day special: show on all days in the range using date string comparison
-            // Iterate through days in the visible range and check if they fall within the special's date range
-            let date = new Date(rangeStart);
-            const rangeEndDate = new Date(rangeEnd);
-            
-            while (date <= rangeEndDate) {
-              const dayDateStr = getMountainTimeDateString(date);
-              // Compare date strings directly to avoid timezone issues
-              if (dayDateStr >= startDateStr && dayDateStr <= (endDateStr || startDateStr)) {
-                items.push({
-                  ...special,
-                  date: parseMountainTimeDate(dayDateStr),
-                });
-              }
-              date = addDays(date, 1);
-            }
+          const rangeDates = eachDateString(
+            getCompanyTimezoneDateString(rangeStart, companyTimezone),
+            getCompanyTimezoneDateString(rangeEnd, companyTimezone)
+          );
+          for (const dayDateStr of rangeDates) {
+            const inRange = isSingleDay
+              ? dayDateStr === startDateStr
+              : dayDateStr >= startDateStr && dayDateStr <= (endDateStr || startDateStr);
+            if (!inRange) continue;
+            items.push({
+              ...special,
+              date: companyDayInstant(dayDateStr, companyTimezone),
+            });
+            if (isSingleDay) break;
           }
         }
       }
@@ -974,56 +924,33 @@ export default function CalendarView({ events, specials, announcements = [], bus
         }
         
         const startDate = startDateStr ? parseMountainTimeDate(startDateStr) : null;
-        const endDate = endDateStr ? parseMountainTimeDate(endDateStr) : null;
         
         // If weekly recurring days are set
         if (appliesOn.length > 0) {
-          // Show on matching days of the week within the visible range
-          let date = new Date(rangeStart);
-          const weekdayMap: Record<string, number> = {
-            'Monday': 1,
-            'Tuesday': 2,
-            'Wednesday': 3,
-            'Thursday': 4,
-            'Friday': 5,
-            'Saturday': 6,
-            'Sunday': 0,
-          };
-          
-          while (date <= rangeEnd) {
-            // Get day of week in company timezone, not browser locale
-            const dateStr = getMountainTimeDateString(date);
-            const dateInCompanyTz = parseMountainTimeDate(dateStr);
-            // Use toLocaleDateString with company timezone to get correct day of week
-            const dayName = dateInCompanyTz.toLocaleDateString('en-US', { 
-              weekday: 'long',
-              timeZone: companyTimezone
-            });
-            
-            if (appliesOn.includes(dayName) && isWithinInterval(date, { start: rangeStart, end: rangeEnd })) {
+          const rangeDates = eachDateString(
+            getCompanyTimezoneDateString(rangeStart, companyTimezone),
+            getCompanyTimezoneDateString(rangeEnd, companyTimezone)
+          );
+          for (const dateStr of rangeDates) {
+            const dayName = companyDayLabel(dateStr).weekdayLong;
+            if (appliesOn.includes(dayName)) {
               items.push({
                 ...special,
-                date: startOfDay(new Date(date)),
+                date: companyDayInstant(dateStr, companyTimezone),
               });
             }
-            date = addDays(date, 1);
           }
         } else if (startDate) {
-          // If date range is set (no weekly recurring)
-          // Use date strings for comparison to avoid timezone issues
-          let date = new Date(rangeStart);
-          const rangeEndDate = new Date(rangeEnd);
-          
-          while (date <= rangeEndDate) {
-            const dayDateStr = getMountainTimeDateString(date);
-            // Compare date strings directly to avoid timezone issues
+          for (const dayDateStr of eachDateString(
+            getCompanyTimezoneDateString(rangeStart, companyTimezone),
+            getCompanyTimezoneDateString(rangeEnd, companyTimezone)
+          )) {
             if (dayDateStr >= (startDateStr || '') && dayDateStr <= (endDateStr || startDateStr || '')) {
               items.push({
                 ...special,
-                date: parseMountainTimeDate(dayDateStr),
+                date: companyDayInstant(dayDateStr, companyTimezone),
               });
             }
-            date = addDays(date, 1);
           }
         }
       }
@@ -1076,23 +1003,24 @@ export default function CalendarView({ events, specials, announcements = [], bus
         endDateMT = rangeEnd;
       }
       
-      // Create date range from start to end (inclusive) in Mountain Time
-      let date = new Date(Math.max(startDateMT.getTime(), rangeStart.getTime()));
-      const rangeEndDate = new Date(Math.min(endDateMT.getTime(), rangeEnd.getTime()));
-      
-      while (date <= rangeEndDate) {
-        if (isWithinInterval(date, { start: rangeStart, end: rangeEnd })) {
+      const publishStr = getCompanyTimezoneDateString(startDateMT, companyTimezone);
+      const expireStr = getCompanyTimezoneDateString(endDateMT, companyTimezone);
+      const visibleStart = getCompanyTimezoneDateString(rangeStart, companyTimezone);
+      const visibleEnd = getCompanyTimezoneDateString(rangeEnd, companyTimezone);
+      const from = publishStr > visibleStart ? publishStr : visibleStart;
+      const to = expireStr < visibleEnd ? expireStr : visibleEnd;
+      if (from <= to) {
+        for (const dateStr of eachDateString(from, to)) {
           items.push({
             ...announcement,
-            date: startOfDay(new Date(date)),
+            date: companyDayInstant(dateStr, companyTimezone),
           });
         }
-        date = addDays(date, 1);
       }
     });
 
     return items.sort((a, b) => a.date.getTime() - b.date.getTime());
-  }, [localEvents, specials, announcements, currentDate, calendarStart, calendarEnd, weekStart, weekEnd, dayStart, dayEnd, viewMode]);
+  }, [localEvents, specials, announcements, currentDate, calendarStart, calendarEnd, weekStart, weekEnd, dayStart, dayEnd, viewMode, companyTimezone]);
 
   // Group items by date (using Mountain Time to avoid timezone issues)
   const itemsByDate = useMemo(() => {
@@ -1440,12 +1368,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
   };
 
   const renderMonthView = () => {
-    const days = [];
-    let day = calendarStart;
-    while (day <= calendarEnd) {
-      days.push(new Date(day));
-      day = addDays(day, 1);
-    }
+    const days = monthDateStrings.map((dateStr) => companyDayInstant(dateStr, companyTimezone));
+    const currentMonthKey = getCompanyTimezoneDateString(currentDate, companyTimezone).slice(0, 7);
+    const todayKey = getCompanyTimezoneDateString(todayMT, companyTimezone);
 
     // Calculate day height more conservatively to ensure it fits
     const availableHeight = calendarHeight > 0 ? calendarHeight - 120 : 400; // Account for header and padding
@@ -1463,8 +1388,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
 
         <div className="grid grid-cols-7 gap-2 px-2" style={{ minHeight: `${dayHeight * 6}px` }}>
           {days.map((day, idx) => {
-            const isCurrentMonth = isSameMonth(day, currentDate);
-            const isToday = isSameDay(day, getMountainTimeToday());
+            const dayKey = getCompanyTimezoneDateString(day, companyTimezone);
+            const isCurrentMonth = dayKey.slice(0, 7) === currentMonthKey;
+            const isToday = dayKey === todayKey;
             const items = getItemsForDate(day);
             const dateKey = getMountainTimeDateString(day);
             const hasAnyItems = (itemsByDate[dateKey]?.length || 0) > 0;
@@ -1500,7 +1426,7 @@ export default function CalendarView({ events, specials, announcements = [], bus
                         : 'text-gray-400 dark:text-gray-500'
                     } ${isToday ? 'scale-110' : ''}`}
                   >
-                    {format(day, 'd')}
+                    {companyDayLabel(dayKey).day}
                   </div>
                   {isCurrentMonth && (onCreateNew || onNewEvent) && hasAnyItems && (
                     <button
@@ -1538,8 +1464,8 @@ export default function CalendarView({ events, specials, announcements = [], bus
                     }
                     if (event) {
                       if (!event.isAllDay) {
-                        const startTime = format(new Date(event.startDateTime), 'h:mm a');
-                        const endTime = event.endDateTime ? format(new Date(event.endDateTime), 'h:mm a') : null;
+                        const startTime = companyClock(new Date(event.startDateTime), companyTimezone).label;
+                        const endTime = event.endDateTime ? companyClock(new Date(event.endDateTime), companyTimezone).label : null;
                         tooltipParts.push(`Time: ${startTime}${endTime ? ` - ${endTime}` : ''}`);
                       }
                       if (event.description) {
@@ -1592,8 +1518,8 @@ export default function CalendarView({ events, specials, announcements = [], bus
                         </div>
                         {event && !event.isAllDay && (
                           <div className="text-[9px] opacity-85 truncate pl-3">
-                            {format(new Date(event.startDateTime), 'h:mm a')}
-                            {event.endDateTime && ` - ${format(new Date(event.endDateTime), 'h:mm a')}`}
+                            {companyClock(new Date(event.startDateTime), companyTimezone).label}
+                            {event.endDateTime && ` - ${companyClock(new Date(event.endDateTime), companyTimezone).label}`}
                           </div>
                         )}
                       </div>
@@ -1724,7 +1650,8 @@ export default function CalendarView({ events, specials, announcements = [], bus
   }, [businessHours, calendarHours, localCalendarHours]);
 
   const renderWeekView = () => {
-    const weekDays = eachDayOfInterval({ start: weekStart, end: weekEnd });
+    const weekDays = weekDateStrings.map((dateStr) => companyDayInstant(dateStr, companyTimezone));
+    const todayKey = getCompanyTimezoneDateString(todayMT, companyTimezone);
     const availableHeight = calendarHeight > 0 ? calendarHeight - 120 : 500;
     const visibleHoursCount = getVisibleHours.length || 24;
     const hourHeight = Math.max(30, Math.floor(availableHeight / visibleHoursCount));
@@ -1767,8 +1694,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
         // Only events should be in timedItems after filtering
         const event = item as CalendarEvent;
         const eventDate = new Date(event.startDateTime);
-        const eventHour = getHours(eventDate);
-        const minutes = getMinutes(eventDate);
+        const eventClock = companyClock(eventDate, companyTimezone);
+        const eventHour = eventClock.hour;
+        const minutes = eventClock.minute;
         
         // Find the index of this hour in visible hours, or pin to the top if it's outside the range
         const hourIndex = getVisibleHours.findIndex(h => h % 24 === eventHour);
@@ -1781,8 +1709,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
         let height = hourHeight;
         if (event.endDateTime) {
           const endDate = new Date(event.endDateTime);
-          const endHours = getHours(endDate);
-          const endMinutes = getMinutes(endDate);
+          const endClock = companyClock(endDate, companyTimezone);
+          const endHours = endClock.hour;
+          const endMinutes = endClock.minute;
           const endHourIndex = getVisibleHours.findIndex(h => h % 24 === endHours);
           if (endHourIndex !== -1) {
             const endTop = (endHourIndex * hourHeight) + (endMinutes / 60 * hourHeight);
@@ -1801,11 +1730,13 @@ export default function CalendarView({ events, specials, announcements = [], bus
         <div className="flex mb-0 border-b border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800">
           <div className="w-12 sm:w-14 flex-shrink-0 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-widest px-2 sm:px-3 py-2 sm:py-3 border-r border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-900"></div>
           <div className="grid grid-cols-7 flex-1">
-            {weekDays.map((day, dayIndex) => {
-              const isToday = isSameDay(day, getMountainTimeToday());
+            {weekDays.map((day) => {
+              const dayKey = getCompanyTimezoneDateString(day, companyTimezone);
+              const label = companyDayLabel(dayKey);
+              const isToday = dayKey === todayKey;
               return (
                 <div 
-                  key={format(day, 'EEE')} 
+                  key={dayKey} 
                   className={`text-center py-2 sm:py-3 transition-all duration-200 border-r border-gray-300 dark:border-gray-700 last:border-r-0 ${
                     isToday 
                       ? 'bg-blue-50 dark:bg-blue-900/30 border-x border-blue-400 dark:border-blue-500' 
@@ -1814,13 +1745,13 @@ export default function CalendarView({ events, specials, announcements = [], bus
                 >
                   <div className={`text-[10px] sm:text-xs font-semibold uppercase tracking-wider mb-0.5 sm:mb-1 ${
                     isToday ? 'text-blue-600 dark:text-blue-400' : 'text-gray-600 dark:text-gray-400'
-                  }`}>{format(day, 'EEE')}</div>
+                  }`}>{label.weekdayShort}</div>
                   <div className={`text-base sm:text-lg font-bold transition-all duration-200 ${
                     isToday 
                       ? 'text-blue-600 dark:text-blue-400' 
                       : 'text-gray-900 dark:text-white'
                   }`}>
-                    {format(day, 'd')}
+                    {label.day}
                   </div>
                 </div>
               );
@@ -1837,7 +1768,7 @@ export default function CalendarView({ events, specials, announcements = [], bus
           <div className="grid grid-cols-7 flex-1">
             {weekDays.map((day, dayIndex) => {
               const allDayItems = getAllDayItems(day);
-              const isToday = isSameDay(day, getMountainTimeToday());
+              const isToday = getCompanyTimezoneDateString(day, companyTimezone) === todayKey;
               
               return (
                 <div
@@ -1849,8 +1780,7 @@ export default function CalendarView({ events, specials, announcements = [], bus
                   } ${onNewEvent ? 'cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700/50 transition-colors touch-manipulation' : ''}`}
                   onClick={() => {
                     if (onNewEvent) {
-                      const dayStart = startOfDay(day);
-                      onNewEvent(dayStart, true);
+                      onNewEvent(day, true);
                     }
                   }}
                 >
@@ -1939,8 +1869,7 @@ export default function CalendarView({ events, specials, announcements = [], bus
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          const dayStart = startOfDay(day);
-                          onNewEvent(dayStart, true);
+                          onNewEvent(day, true);
                         }}
                         className="w-6 h-6 flex items-center justify-center bg-blue-500/90 dark:bg-blue-600/90 hover:bg-blue-600 dark:hover:bg-blue-700 rounded-full text-white text-xs font-bold transition-all duration-200 hover:scale-110 border border-blue-400 dark:border-blue-500 pointer-events-auto shadow-lg"
                         title="Add all-day event"
@@ -1977,11 +1906,11 @@ export default function CalendarView({ events, specials, announcements = [], bus
             <div className="grid grid-cols-7 flex-1">
               {weekDays.map((day, dayIndex) => {
                 const itemsWithPosition = getItemsWithPosition(day);
-                const isToday = isSameDay(day, getMountainTimeToday());
+                const isToday = getCompanyTimezoneDateString(day, companyTimezone) === todayKey;
                 
                 return (
                   <div
-                    key={format(day, 'yyyy-MM-dd')}
+                    key={getCompanyTimezoneDateString(day, companyTimezone)}
                     className={`relative isolate border-r border-gray-300 dark:border-gray-700 last:border-r-0 ${
                       isToday 
                         ? 'bg-blue-50/30 dark:bg-blue-900/20 border-x border-blue-400 dark:border-blue-500' 
@@ -1995,8 +1924,10 @@ export default function CalendarView({ events, specials, announcements = [], bus
                   {getVisibleHours.map((hour, index) => {
                     const displayHour = hour % 24;
                     const isHovered = hoveredTimeSlot?.day && isSameDay(day, hoveredTimeSlot.day) && hoveredTimeSlot.hour === displayHour;
-                    const hourStart = new Date(day);
-                    hourStart.setHours(displayHour, 0, 0, 0);
+                    const hourStart = parseDateTimeLocalAsCompanyTimezone(
+                      `${getCompanyTimezoneDateString(day, companyTimezone)}T${String(displayHour).padStart(2, '0')}:00`,
+                      companyTimezone
+                    );
                     
                     return (
                       <div
@@ -2100,8 +2031,8 @@ export default function CalendarView({ events, specials, announcements = [], bus
                     
                     // Build tooltip with event details
                     const tooltipParts: string[] = [item.title];
-                    const startTime = format(new Date(event.startDateTime), 'h:mm a');
-                    const endTime = event.endDateTime ? format(new Date(event.endDateTime), 'h:mm a') : null;
+                    const startTime = companyClock(new Date(event.startDateTime), companyTimezone).label;
+                    const endTime = event.endDateTime ? companyClock(new Date(event.endDateTime), companyTimezone).label : null;
                     tooltipParts.push(`Time: ${startTime}${endTime ? ` - ${endTime}` : ''}`);
                     if (event.description) {
                       tooltipParts.push(`Description: ${event.description}`);
@@ -2154,11 +2085,11 @@ export default function CalendarView({ events, specials, announcements = [], bus
                             </span>
                           </div>
                           <div className="flex items-center gap-0.5 sm:gap-1 text-[9px] sm:text-[10px] opacity-90 min-w-0">
-                            <span className="truncate">{format(new Date(event.startDateTime), 'h:mm a')}</span>
+                            <span className="truncate">{companyClock(new Date(event.startDateTime), companyTimezone).label}</span>
                             {event.endDateTime && columns < 3 && (
                               <>
                                 <span>-</span>
-                                <span className="truncate">{format(new Date(event.endDateTime), 'h:mm a')}</span>
+                                <span className="truncate">{companyClock(new Date(event.endDateTime), companyTimezone).label}</span>
                               </>
                             )}
                             {event.venueArea && event.venueArea !== 'bar' && !isOverlapping && (
@@ -2231,8 +2162,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
         // Only events should be in timedItems after filtering
         const event = item as CalendarEvent;
         const eventDate = new Date(event.startDateTime);
-        const eventHour = getHours(eventDate);
-        const minutes = getMinutes(eventDate);
+        const eventClock = companyClock(eventDate, companyTimezone);
+        const eventHour = eventClock.hour;
+        const minutes = eventClock.minute;
         
         // Find the index of this hour in visible hours, or pin to the top if it's outside the range
         const hourIndex = getVisibleHours.findIndex(h => h % 24 === eventHour);
@@ -2245,8 +2177,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
         let height = hourHeight;
         if (event.endDateTime) {
           const endDate = new Date(event.endDateTime);
-          const endHours = getHours(endDate);
-          const endMinutes = getMinutes(endDate);
+          const endClock = companyClock(endDate, companyTimezone);
+          const endHours = endClock.hour;
+          const endMinutes = endClock.minute;
           const endHourIndex = getVisibleHours.findIndex(h => h % 24 === endHours);
           if (endHourIndex !== -1) {
             const endTop = (endHourIndex * hourHeight) + (endMinutes / 60 * hourHeight);
@@ -2262,7 +2195,9 @@ export default function CalendarView({ events, specials, announcements = [], bus
 
     const allDayItems = getAllDayItems(day);
     const itemsWithPosition = getItemsWithPosition(day);
-    const isToday = isSameDay(day, getMountainTimeToday());
+    const dayKey = getCompanyTimezoneDateString(day, companyTimezone);
+    const dayLabel = companyDayLabel(dayKey);
+    const isToday = dayKey === getCompanyTimezoneDateString(todayMT, companyTimezone);
 
     return (
       <>
@@ -2276,13 +2211,13 @@ export default function CalendarView({ events, specials, announcements = [], bus
           }`}>
             <div className={`text-[10px] sm:text-xs font-semibold uppercase tracking-wider mb-0.5 sm:mb-1 ${
               isToday ? 'text-blue-600 dark:text-blue-400' : 'text-gray-600 dark:text-gray-400'
-            }`}>{format(day, 'EEEE')}</div>
+            }`}>{dayLabel.weekdayLong}</div>
             <div className={`text-base sm:text-lg font-bold transition-all duration-200 ${
               isToday 
                 ? 'text-blue-600 dark:text-blue-400' 
                 : 'text-gray-900 dark:text-white'
             }`}>
-              {format(day, 'd')}
+              {dayLabel.day}
             </div>
           </div>
         </div>
@@ -2300,8 +2235,7 @@ export default function CalendarView({ events, specials, announcements = [], bus
           } ${onNewEvent ? 'cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700/50 transition-colors touch-manipulation' : ''}`}
           onClick={() => {
             if (onNewEvent) {
-              const dayStart = startOfDay(day);
-              onNewEvent(dayStart, true);
+              onNewEvent(day, true);
             }
           }}
           >
@@ -2389,8 +2323,7 @@ export default function CalendarView({ events, specials, announcements = [], bus
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    const dayStart = startOfDay(day);
-                    onNewEvent(dayStart, true);
+                    onNewEvent(day, true);
                   }}
                   className="w-6 h-6 flex items-center justify-center bg-blue-500/90 dark:bg-blue-600/90 hover:bg-blue-600 dark:hover:bg-blue-700 rounded-full text-white text-xs font-bold transition-all duration-200 hover:scale-110 border border-blue-400 dark:border-blue-500 pointer-events-auto shadow-lg"
                   title="Add all-day event"
@@ -2434,8 +2367,10 @@ export default function CalendarView({ events, specials, announcements = [], bus
               {getVisibleHours.map((hour, index) => {
                 const displayHour = hour % 24;
                 const isHovered = hoveredTimeSlot?.day && isSameDay(day, hoveredTimeSlot.day) && hoveredTimeSlot.hour === displayHour;
-                const hourStart = new Date(day);
-                hourStart.setHours(displayHour, 0, 0, 0);
+                const hourStart = parseDateTimeLocalAsCompanyTimezone(
+                  `${getCompanyTimezoneDateString(day, companyTimezone)}T${String(displayHour).padStart(2, '0')}:00`,
+                  companyTimezone
+                );
                 
                 return (
                   <div
@@ -2539,8 +2474,8 @@ export default function CalendarView({ events, specials, announcements = [], bus
                 
                 // Build tooltip with event details
                 const tooltipParts: string[] = [item.title];
-                const startTime = format(new Date(event.startDateTime), 'h:mm a');
-                const endTime = event.endDateTime ? format(new Date(event.endDateTime), 'h:mm a') : null;
+                const startTime = companyClock(new Date(event.startDateTime), companyTimezone).label;
+                const endTime = event.endDateTime ? companyClock(new Date(event.endDateTime), companyTimezone).label : null;
                 tooltipParts.push(`Time: ${startTime}${endTime ? ` - ${endTime}` : ''}`);
                 if (event.description) {
                   tooltipParts.push(`Description: ${event.description}`);
@@ -2593,11 +2528,11 @@ export default function CalendarView({ events, specials, announcements = [], bus
                         </span>
                       </div>
                       <div className="flex items-center gap-0.5 sm:gap-1 text-[9px] sm:text-[10px] opacity-90 min-w-0">
-                        <span className="truncate">{format(new Date(event.startDateTime), 'h:mm a')}</span>
+                        <span className="truncate">{companyClock(new Date(event.startDateTime), companyTimezone).label}</span>
                         {event.endDateTime && columns < 4 && (
                           <>
                             <span>-</span>
-                            <span className="truncate">{format(new Date(event.endDateTime), 'h:mm a')}</span>
+                            <span className="truncate">{companyClock(new Date(event.endDateTime), companyTimezone).label}</span>
                           </>
                         )}
                         {event.venueArea && event.venueArea !== 'bar' && !isOverlapping && (
@@ -2664,25 +2599,24 @@ export default function CalendarView({ events, specials, announcements = [], bus
               ) : viewMode === 'week' ? (
                 <h2 className="w-full truncate text-center text-sm font-bold text-gray-900 dark:text-white sm:text-base xl:w-auto xl:text-xl xl:whitespace-nowrap">
                   <span className="xl:hidden">
-                    {format(weekStart, 'MMM d')}–{format(
-                      weekEnd,
-                      weekStart.getMonth() === weekEnd.getMonth() &&
-                        weekStart.getFullYear() === weekEnd.getFullYear()
-                        ? 'd'
-                        : 'MMM d'
+                    {formatDateString(weekDateStrings[0], { month: 'short', day: 'numeric' })}–{formatDateString(
+                      weekDateStrings[6],
+                      weekDateStrings[0].slice(0, 7) === weekDateStrings[6].slice(0, 7)
+                        ? { day: 'numeric' }
+                        : { month: 'short', day: 'numeric' }
                     )}
-                    {weekEnd.getFullYear() !== todayMT.getFullYear()
-                      ? `, ${format(weekEnd, 'yyyy')}`
+                    {weekDateStrings[6].slice(0, 4) !== getCompanyTimezoneDateString(todayMT, companyTimezone).slice(0, 4)
+                      ? `, ${weekDateStrings[6].slice(0, 4)}`
                       : ''}
                   </span>
                   <span className="hidden xl:inline">
-                    {`${format(weekStart, 'MMM d')} - ${format(weekEnd, 'MMM d, yyyy')}`}
+                    {`${formatDateString(weekDateStrings[0], { month: 'short', day: 'numeric' })} - ${formatDateString(weekDateStrings[6], { month: 'short', day: 'numeric', year: 'numeric' })}`}
                   </span>
                 </h2>
               ) : viewMode === 'day' ? (
                 <h2 className="w-full truncate text-center text-sm font-bold text-gray-900 dark:text-white sm:text-base xl:w-auto xl:text-xl xl:whitespace-nowrap">
-                  <span className="hidden xl:inline">{format(currentDate, 'EEEE, MMMM d, yyyy')}</span>
-                  <span className="xl:hidden">{format(currentDate, 'EEE, MMM d')}</span>
+                  <span className="hidden xl:inline">{formatDateString(dayDateString, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</span>
+                  <span className="xl:hidden">{formatDateString(dayDateString, { weekday: 'short', month: 'short', day: 'numeric' })}</span>
                 </h2>
               ) : (
                 <button

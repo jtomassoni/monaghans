@@ -23,8 +23,11 @@ const SKIP_POST =
   /\b(now hiring|we(?:'re| are) hiring|help wanted|we(?:'re| are) closed|closed today|trivia|karaoke|live music|band tonight|happy birthday)\b/i;
 
 const PRICE = /\$\s?\d+(?:\.\d{1,2})?/;
+const DRINK_DISCOUNT = /\$\s?\d+(?:\.\d{1,2})?\s+off\b/i;
 const TACO_TUESDAY = /\btaco tuesday\b/i;
 const USUAL_PRICE = '$14';
+const ROUNDUP_NOISE =
+  /\b(nuggets|nugs|avalanche|\bavs\b|whiskey|karaoke|toy drive|christmas party|bake sale|raffle|king st|#)\b/i;
 
 const GENERIC_TITLE =
   /^(today|tonight|tomorrow|special|specials|lunch|dinner|food|daily|all day|available|now|here|this)[.!]*$/i;
@@ -44,8 +47,7 @@ export function parseFacebookFoodSpecial(message: string | null | undefined): Pa
   if (drinkOnly) return null;
   if (!hasSpecial && !tacoTuesday && !(hasFood && hasPrice)) return null;
 
-  const priceMatch = text.match(PRICE);
-  const statedPrice = priceMatch ? priceMatch[0].replace(/\s+/g, '') : null;
+  const statedPrice = statedFoodPrice(text);
   const priceNotes = statedPrice || (tacoTuesday ? null : USUAL_PRICE);
 
   const labelMatch = text.match(SPECIAL_LABEL);
@@ -60,7 +62,11 @@ export function parseFacebookFoodSpecial(message: string | null | undefined): Pa
   }
   if (!title || title.length < 3 || GENERIC_TITLE.test(title)) return null;
 
-  const remainder = sentences.slice(title === cleanTitle(sentences[0] || '') ? 1 : 2).join(' ').trim();
+  const remainder = sentences
+    .slice(title === cleanTitle(sentences[0] || '') ? 1 : 2)
+    .filter((sentence) => !ROUNDUP_NOISE.test(sentence))
+    .join(' ')
+    .trim();
   const description = cleanDescription(remainder);
 
   return {
@@ -68,6 +74,18 @@ export function parseFacebookFoodSpecial(message: string | null | undefined): Pa
     description,
     priceNotes,
   };
+}
+
+function statedFoodPrice(text: string): string | null {
+  const parts = text.split(/(?<=[.!?])\s+/);
+  for (const part of parts) {
+    if (!PRICE.test(part)) continue;
+    if (DRINK_DISCOUNT.test(part)) continue;
+    if (DRINK_WORD.test(part) && !FOOD_WORD.test(part)) continue;
+    const match = part.match(PRICE);
+    if (match) return match[0].replace(/\s+/g, '');
+  }
+  return null;
 }
 
 function cleanTitle(raw: string): string {

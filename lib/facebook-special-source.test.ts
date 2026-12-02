@@ -72,3 +72,42 @@ describe('specialScanLabel', () => {
     assert.equal(specialScanLabel(null, false).outcome, 'not-a-special');
   });
 });
+
+describe('Nuggets and Avalanche posts', () => {
+  const postedAt = new Date('2026-12-02T19:00:00.000Z');
+  const roundup = [
+    "Wednesday, December 2 at Monaghan's!",
+    "Today's special is 2 pork tamales smothered in chili and cheese, served with a side of rice and beans!",
+    'Come watch the Denver Nuggets take on the Philadelphia 76ers at 5 PM.',
+    "It's Whiskey Wednesday, so enjoy $1 off whiskey!",
+  ].join(' ');
+
+  it('does not turn a Nuggets game into a Broncos special', () => {
+    const parsed = specialFromModelJson(
+      JSON.stringify({
+        kind: 'football',
+        opponent: 'Philadelphia 76ers',
+        houseMeal: '',
+        kickoffLocal: '2026-12-02T17:00',
+      }),
+      postedAt,
+      'America/Denver',
+      roundup
+    );
+    assert.equal(parsed?.kind, 'food');
+    if (parsed?.kind === 'food') {
+      assert.match(parsed.food.title, /pork tamales/i);
+      assert.equal(parsed.food.priceNotes, '$14');
+    }
+  });
+
+  it('leaves an Avalanche mention alone when there is no food special', () => {
+    const parsed = specialFromModelJson(
+      JSON.stringify({ kind: 'football', opponent: 'Kings', houseMeal: '', kickoffLocal: '' }),
+      postedAt,
+      'America/Denver',
+      'Come watch the Avalanche tonight.'
+    );
+    assert.equal(parsed, null);
+  });
+});

@@ -1,4 +1,5 @@
 import { findNflTeam } from '@/lib/nfl-teams';
+import { parseFacebookFoodSpecial } from '@/lib/parse-facebook-food-special';
 import { textFromVisionResponse } from '@/lib/read-image-text';
 import { getCompanyTimezoneDateString } from '@/lib/timezone';
 import type { ParsedSpecialSource } from '@/lib/facebook-special-source';
@@ -11,6 +12,8 @@ const PROMPT = [
   'Decide what it is. A post that says special and describes food is a food special, even with no price and even when the dish is unfamiliar.',
   'A Broncos announcement with a pot luck or a house meal is a football game.',
   'A Broncos food item, such as a Broncos burger, is a food special.',
+  'Nuggets and Avalanche games are not football. Ignore those lines. The bar already has their schedule.',
+  'When a post has a food special and also mentions the Nuggets or Avalanche, return the food special.',
   'Hiring, trivia, music, birthdays, drink specials, greetings, and page code are none.',
   'For a food special, title is only the dish. Do not put a description.',
   'Use the price written in the post. When a food special has no price, use $14.',
@@ -91,7 +94,7 @@ export function specialFromModelJson(
   if (!value || typeof value !== 'object') return null;
   const row = value as Record<string, unknown>;
   const kind = stringField(row.kind).toLowerCase();
-  if (kind === 'football') {
+  if (kind === 'football' && acceptFootball(sourceText, stringField(row.opponent))) {
     const opponent = canonicalTeam(stringField(row.opponent));
     const houseMeal = clip(stringField(row.houseMeal), 80);
     return {
@@ -104,10 +107,12 @@ export function specialFromModelJson(
       food: null,
     };
   }
-  if (kind !== 'food') return null;
+  if (kind !== 'food' && kind !== 'football') return null;
+  const fromRules = parseFacebookFoodSpecial(sourceText);
+  if (kind === 'football') return fromRules ? { kind: 'food', football: null, food: fromRules } : null;
   const rawTitle = clip(stringField(row.title), 90) || '';
   const title = rawTitle ? rawTitle.charAt(0).toUpperCase() + rawTitle.slice(1) : '';
-  if (title.length < 3) return null;
+  if (title.length < 3) return fromRules ? { kind: 'food', football: null, food: fromRules } : null;
   const description = clip(stringField(row.description), 500);
   const tacoTuesday = /\btaco tuesday\b/i.test(`${sourceText} ${title} ${description || ''}`);
   return {
@@ -119,6 +124,14 @@ export function specialFromModelJson(
       priceNotes: money(stringField(row.price), tacoTuesday),
     },
   };
+}
+
+const LOCAL_TV = /\b(nuggets|nugs|avalanche|\bavs\b)\b/i;
+
+function acceptFootball(sourceText: string, opponent: string): boolean {
+  if (LOCAL_TV.test(sourceText) && !/\bbroncos\b/i.test(sourceText)) return false;
+  if (opponent) return Boolean(findNflTeam(opponent));
+  return /\bbroncos\b/i.test(sourceText);
 }
 
 function money(raw: string, tacoTuesday: boolean): string | null {

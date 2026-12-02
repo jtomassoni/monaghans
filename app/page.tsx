@@ -92,7 +92,9 @@ export default async function HomePage() {
     .sort((a, b) => new Date(a.startDateTime).getTime() - new Date(b.startDateTime).getTime());
 
   const upcomingFootballGame = findUpcomingFootballGame(allEvents, now);
-  const heroTodaysEvents = todaysEvents.filter((event) => !isFootballGameEvent(event));
+  const heroTodaysEvents = todaysEvents.filter(
+    (event) => !isFootballGameEvent(event) && !isTvGameEvent(event)
+  );
 
   // Get upcoming events (one-time events + recurring occurrences, starting from now)
   const futureDate = new Date(now);
@@ -120,10 +122,14 @@ export default async function HomePage() {
     .sort((a, b) => new Date(a.startDateTime).getTime() - new Date(b.startDateTime).getTime())
     .slice(0, 3);
 
-  const upcomingTvGames = [...upcomingOneTimeEvents]
-    .filter((event) => isTvGameEvent(event) && new Date(event.startDateTime) >= now)
-    .sort((a, b) => new Date(a.startDateTime).getTime() - new Date(b.startDateTime).getTime())
-    .slice(0, 4);
+  const upcomingTvGames = [...todaysOneTimeEvents]
+    .filter((event) => {
+      if (!isTvGameEvent(event)) return false;
+      if (getMountainTimeDateString(new Date(event.startDateTime)) !== todayDateStr) return false;
+      if (event.endDateTime && new Date(event.endDateTime).getTime() < now.getTime()) return false;
+      return true;
+    })
+    .sort((a, b) => new Date(a.startDateTime).getTime() - new Date(b.startDateTime).getTime());
 
   // Fetch today's specials using Mountain Time
   const todayName = getMountainTimeWeekday();
@@ -706,7 +712,7 @@ export default async function HomePage() {
                 Games We&apos;ll Have On
               </h2>
               <p className="text-slate-300 max-w-2xl mx-auto">
-                Avalanche and Nuggets games on the TVs at Monaghan&apos;s — next up on the calendar.
+                Avalanche and Nuggets games on the TVs at Monaghan&apos;s today.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

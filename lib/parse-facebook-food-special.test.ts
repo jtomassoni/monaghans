@@ -61,4 +61,14 @@ describe('parseFacebookFoodSpecial', () => {
   it('ignores a food mention that is not offered as a special', () => {
     assert.equal(parseFacebookFoodSpecial('Come get a burger and watch the game with us'), null);
   });
+
+  it('keeps the food special in a roundup that also names a Nuggets game', () => {
+    const parsed = parseFacebookFoodSpecial(
+      "Wednesday, December 2 at Monaghan's! Today's special is 2 pork tamales smothered in chili and cheese, served with a side of rice and beans! Come watch the Denver Nuggets take on the Philadelphia 76ers at 5 PM. It's Whiskey Wednesday, so enjoy $1 off whiskey!"
+    );
+    assert.ok(parsed);
+    assert.match(parsed.title, /pork tamales/i);
+    assert.equal(parsed.priceNotes, '$14');
+    assert.equal(parsed.description, null);
+  });
 });
