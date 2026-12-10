@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
 /**
- * Hourly check of the Facebook page, using the connected account, for a food or football special.
+ * Checks the Facebook page every 5 minutes and emails as soon as a food or football special is found.
  * Vercel Cron calls GET with `Authorization: Bearer $CRON_SECRET`.
  */
 async function run(req: NextRequest) {

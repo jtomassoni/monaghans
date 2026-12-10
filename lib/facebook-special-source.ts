@@ -19,17 +19,19 @@ export function parseSpecialText(
 
 export function specialScanLabel(
   parsed: ParsedSpecialSource | null,
-  readFromPhoto: boolean
+  readFromPhoto: boolean,
+  fromStory = false,
 ): { outcome: string; detail: string } {
+  const source = fromStory ? 'story' : 'photo';
   if (!parsed) {
     return {
       outcome: 'not-a-special',
       detail: readFromPhoto
-        ? 'The photo was read. It was not a food special or a Broncos pot luck.'
+        ? `The ${source} was read. It was not a food special or a Broncos pot luck.`
         : 'Not a food special or a Broncos pot luck.',
     };
   }
-  const prefix = readFromPhoto ? 'Read from the photo. ' : '';
+  const prefix = readFromPhoto ? `Read from the ${source}. ` : '';
   if (parsed.kind === 'football') {
     const opponent = parsed.football.opponent ? `Broncos vs ${parsed.football.opponent}` : 'Broncos game';
     const meal = parsed.football.houseMeal

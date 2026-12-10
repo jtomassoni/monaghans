@@ -3,8 +3,7 @@ import { Resend } from 'resend';
 import { emailLoginUrl } from '@/lib/email-login-link';
 import { IntegrationConfigError } from '@/lib/integration-config-error';
 import { prisma } from '@/lib/prisma';
-
-const RESEND_FROM_FORMAT_SUMMARY = 'RESEND_FROM is invalid.';
+import { resendFromAddress } from '@/lib/resend-from';
 
 /** Legacy `Setting` key — migrated to `PrivateDiningNotificationRecipient`; kept for public API filtering. */
 export const PRIVATE_DINING_NOTIFICATION_EMAILS_KEY = 'private_dining_notification_emails';
@@ -159,16 +158,14 @@ function getSiteBase(): string {
 }
 
 /**
- * Validates `RESEND_FROM` when using the optional `Name <email@domain>` form.
+ * Validates a From address when using the optional `Name <email@domain>` form.
  * Display name must be plain text (letters, numbers, spaces, apostrophe, hyphen, period, & only) — no `@`, quotes, commas, or angle brackets.
  */
-function assertValidResendFrom(raw: string): void {
+function assertValidResendFrom(raw: string, envName: string): void {
+  const summary = `${envName} is invalid.`;
   const s = raw.trim();
   if (!s) {
-    throw new IntegrationConfigError(
-      RESEND_FROM_FORMAT_SUMMARY,
-      'RESEND_FROM is empty while RESEND_API_KEY is set.'
-    );
+    throw new IntegrationConfigError(summary, `${envName} is empty while RESEND_API_KEY is set.`);
   }
 
   const open = s.indexOf('<');
@@ -176,7 +173,7 @@ function assertValidResendFrom(raw: string): void {
   if (open !== -1 || close !== -1) {
     if (open === -1 || close === -1 || open >= close || s.indexOf('<', open + 1) !== -1) {
       throw new IntegrationConfigError(
-        RESEND_FROM_FORMAT_SUMMARY,
+        summary,
         'Use exactly one pair of angle brackets, e.g. Monaghans <noreply@yourdomain.com>.'
       );
     }
@@ -184,56 +181,51 @@ function assertValidResendFrom(raw: string): void {
     const email = s.slice(open + 1, close).trim();
     const after = s.slice(close + 1).trim();
     if (after.length > 0) {
-      throw new IntegrationConfigError(
-        RESEND_FROM_FORMAT_SUMMARY,
-        'Nothing may appear after the closing >.'
-      );
+      throw new IntegrationConfigError(summary, 'Nothing may appear after the closing >.');
     }
     if (!display) {
       throw new IntegrationConfigError(
-        RESEND_FROM_FORMAT_SUMMARY,
+        summary,
         'Put a short name before <…>, e.g. Monaghans <noreply@yourdomain.com>.'
       );
     }
     if (!/^[\p{L}\p{N}\s'.&-]+$/u.test(display)) {
       throw new IntegrationConfigError(
-        RESEND_FROM_FORMAT_SUMMARY,
+        summary,
         'Display name may only contain letters, numbers, spaces, hyphens, apostrophes, periods, and &. Do not use @ in the name (say “at” instead), and avoid quotes or commas.'
       );
     }
     if (!EMAIL_RE.test(email)) {
-      throw new IntegrationConfigError(
-        RESEND_FROM_FORMAT_SUMMARY,
-        'The part inside <…> must be one valid email address.'
-      );
+      throw new IntegrationConfigError(summary, 'The part inside <…> must be one valid email address.');
     }
     return;
   }
 
   if (!EMAIL_RE.test(s)) {
     throw new IntegrationConfigError(
-      RESEND_FROM_FORMAT_SUMMARY,
+      summary,
       'Use either a bare email (noreply@domain.com) or: Display Name <noreply@domain.com> with a plain display name (no special characters).'
     );
   }
 }
 
 /**
- * When both Resend env vars are set, ensures RESEND_FROM is parseable. Call from API routes so bad config fails fast.
+ * When Resend is configured, ensures the event-space From address is parseable.
+ * Call from API routes so bad config fails fast.
  */
 export function assertResendFromEnvIfConfigured(): void {
   const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.RESEND_FROM?.trim();
+  const from = resendFromAddress('events');
   if (!apiKey || !from) return;
-  assertValidResendFrom(from);
+  assertValidResendFrom(from.value, from.envName);
 }
 
 function getResend(): { resend: Resend; from: string } | null {
   const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.RESEND_FROM?.trim();
+  const from = resendFromAddress('events');
   if (!apiKey || !from) return null;
-  assertValidResendFrom(from);
-  return { resend: new Resend(apiKey), from };
+  assertValidResendFrom(from.value, from.envName);
+  return { resend: new Resend(apiKey), from: from.value };
 }
 
 /** Optional Reply-To (e.g. owner’s Gmail) when using noreply@ for From. */
@@ -341,7 +333,7 @@ function enhanceResendDetail(detail: string): string {
   const d = detail.trim();
   if (/domain is not verified|not verified.*resend\.com/i.test(d)) {
     return (
-      `${d} Use RESEND_FROM with a sender on a domain you verify at https://resend.com/domains ` +
+      `${d} Use RESEND_FROM_EVENTS with a sender on a domain you verify at https://resend.com/domains ` +
       '(for example events@yourrestaurant.com). You cannot send from free-mail domains like @gmail.com as the From address.'
     );
   }
@@ -371,7 +363,7 @@ async function sendEmailOrLog(
     console.warn('[private-dining] Resend not configured; skipping email.');
     return {
       ok: false,
-      detail: 'Resend is not configured. Set RESEND_API_KEY and RESEND_FROM in the server environment.',
+      detail: 'Resend is not configured. Set RESEND_API_KEY and RESEND_FROM_EVENTS in the server environment.',
     };
   }
   const replyTo = getResendReplyTo();
@@ -402,7 +394,7 @@ async function sendEmailOrLog(
 export const STAFF_VERIFICATION_EMAIL_SUBJECT = "You've been added — Monaghan's private dining notifications";
 
 const RESEND_FROM_SETUP_SUMMARY =
-  'Could not send email (Resend). Fix RESEND_FROM format or verify your domain in Resend; see server logs for details.';
+  'Could not send email (Resend). Fix RESEND_FROM_EVENTS format or verify your domain in Resend; see server logs for details.';
 
 async function sendStaffVerificationEmail(email: string, recipientRowId: string): Promise<SendEmailResult> {
   const text = [
@@ -754,14 +746,14 @@ export async function sendPrivateDiningLeadNotification(lead: PrivateDiningLeadE
     cfg = getResend();
   } catch (err) {
     if (err instanceof IntegrationConfigError) {
-      console.error('[private-dining] RESEND_FROM invalid:', err.summary, err.message);
+      console.error('[private-dining] From address invalid:', err.summary, err.message);
       return;
     }
     throw err;
   }
   if (!cfg) {
     console.warn(
-      '[private-dining] Skipping email: set RESEND_API_KEY and RESEND_FROM (verified sender in Resend).'
+      '[private-dining] Skipping email: set RESEND_API_KEY and RESEND_FROM_EVENTS (verified sender in Resend).'
     );
     return;
   }

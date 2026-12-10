@@ -254,7 +254,7 @@ export default function PrivateDiningCommunicationsPanel({ canMapUsers = false }
       {!resendConfigured && !loading && (
         <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
           Set <code className="rounded bg-amber-100/80 px-1 dark:bg-amber-900/60">RESEND_API_KEY</code> and{' '}
-          <code className="rounded bg-amber-100/80 px-1 dark:bg-amber-900/60">RESEND_FROM</code> in the server
+          <code className="rounded bg-amber-100/80 px-1 dark:bg-amber-900/60">RESEND_FROM_EVENTS</code> in the server
           environment. See <code className="rounded px-1">.env.example</code>.
         </p>
       )}

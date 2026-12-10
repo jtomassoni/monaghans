@@ -64,6 +64,7 @@ describe('specialScanLabel', () => {
     const labeled = specialScanLabel(football, true);
     assert.equal(labeled.outcome, 'football');
     assert.match(labeled.detail, /Read from the photo/);
+    assert.match(specialScanLabel(football, true, true).detail, /Read from the story/);
     assert.match(labeled.detail, /Broncos vs Chiefs/);
     assert.match(labeled.detail, /green chile/);
   });

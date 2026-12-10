@@ -34,7 +34,7 @@ export default async function FacebookSpecialsPage({
     <div className="h-screen flex flex-col bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900 overflow-hidden relative">
       <AdminPageHeader
         title="Facebook specials"
-        description="Account, page, and hourly check history"
+        description="Account, page, and check history"
       />
       <main className="flex-1 overflow-auto relative z-10">
         <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">

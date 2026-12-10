@@ -15,6 +15,7 @@ import {
   updateStaffRecipientActive,
   updateStaffRecipientUser,
 } from '@/lib/private-dining-notifications';
+import { resendFromAddress } from '@/lib/resend-from';
 
 async function requireAdminAccess(_req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -33,7 +34,7 @@ async function jsonResponse(
   includeMapping: boolean
 ) {
   const resendConfigured = Boolean(
-    process.env.RESEND_API_KEY?.trim() && process.env.RESEND_FROM?.trim()
+    process.env.RESEND_API_KEY?.trim() && resendFromAddress('events')
   );
   const emails = recipients.map((r) => r.email);
   const visible = includeMapping

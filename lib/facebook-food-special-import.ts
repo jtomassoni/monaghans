@@ -15,6 +15,7 @@ import {
 } from '@/lib/football-games';
 import { findNflTeam } from '@/lib/nfl-teams';
 import { logActivity } from '@/lib/api-helpers';
+import { resendFromAddress } from '@/lib/resend-from';
 import {
   getCompanyTimezone,
   getCompanyTimezoneDateString,
@@ -22,8 +23,6 @@ import {
   parseDateTimeLocalAsCompanyTimezone,
 } from '@/lib/timezone';
 
-const APPROVAL_EMAIL_START_HOUR = 7;
-const APPROVAL_EMAIL_END_HOUR = 19;
 const LOOKBACK_MS = 36 * 60 * 60 * 1000;
 const SCAN_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 const MAX_IMAGE_READS = 6;
@@ -44,17 +43,6 @@ export interface FacebookFoodSpecialImportRecord {
   postedAt: Date;
   status: string;
   specialId: string | null;
-}
-
-export function approvalEmailAllowed(now: Date, timezone: string): boolean {
-  const hourPart = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    hour: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(now).find((part) => part.type === 'hour')?.value;
-  const hour = Number(hourPart);
-  const localHour = hour === 24 ? 0 : hour;
-  return localHour >= APPROVAL_EMAIL_START_HOUR && localHour <= APPROVAL_EMAIL_END_HOUR;
 }
 
 export function foodSpecialNotifyEmails(): string[] {
@@ -177,7 +165,6 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
   }
 
   const timezone = await getCompanyTimezone();
-  const emailing = approvalEmailAllowed(new Date(), timezone);
   const seen = new Set<string>();
   let imageReads = 0;
   const results: FacebookSpecialPollResult[] = [];
@@ -210,7 +197,6 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
     }
     const check = await considerSpecial({
       timezone,
-      emailing,
       seen,
       facebookPostId: post.id,
       permalink: post.permalink,
@@ -235,31 +221,23 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
     });
   }
 
-  if (emailing) {
-    const sentIds = new Set(results.filter((result) => result.outcome === 'emailed').map((result) => result.postId));
-    const waiting = await prisma.facebookFoodSpecialImport.findMany({
-      where: { status: 'pending', notifiedAt: null },
-    });
-    for (const row of waiting) {
-      if (sentIds.has(row.facebookPostId)) continue;
-      const sent = await deliverReviewEmail(row);
-      if (!sent) continue;
-      emailed += 1;
-      sentIds.add(row.facebookPostId);
-    }
+  const sentIds = new Set(results.filter((result) => result.outcome === 'emailed').map((result) => result.postId));
+  const pending = await prisma.facebookFoodSpecialImport.findMany({
+    where: { status: 'pending', notifiedAt: null },
+  });
+  for (const row of pending) {
+    if (sentIds.has(row.facebookPostId)) continue;
+    const sent = await deliverReviewEmail(row);
+    if (!sent) continue;
+    emailed += 1;
+    sentIds.add(row.facebookPostId);
   }
 
   const countLabel = results.length === 1 ? '1 post' : `${results.length} posts`;
-  const waitingCount = results.filter((result) => result.outcome === 'waiting').length;
   const emailLabel = emailed === 1 ? 'Emailed 1.' : `Emailed ${emailed}.`;
-  const waitingLabel = waitingCount === 0
-    ? ''
-    : waitingCount === 1
-      ? ' 1 approval email is waiting until 7:00 AM.'
-      : ` ${waitingCount} approval emails are waiting until 7:00 AM.`;
   const summary = results.length === 0
     ? 'Facebook returned no posts.'
-    : `Checked ${countLabel}. ${emailLabel}${waitingLabel}`;
+    : `Checked ${countLabel}. ${emailLabel}`;
   return {
     ok: true,
     summary: read.storiesNote ? `${summary} ${read.storiesNote}` : summary,
@@ -322,6 +300,7 @@ async function classifyRecentSpecials(): Promise<FacebookSpecialPollRecord> {
       facebookPostId: post.id,
       caption: post.message.trim(),
       imageUrl: post.imageUrl,
+      imageLabel: post.imageLabel,
       postedAt,
       imageReads: () => imageReads,
       useImageRead: () => {
@@ -366,6 +345,7 @@ async function classifySpecial(input: {
   facebookPostId: string;
   caption: string;
   imageUrl: string | null;
+  imageLabel: string;
   postedAt: Date;
   imageReads: () => number;
   useImageRead: () => void;
@@ -397,11 +377,15 @@ async function classifySpecial(input: {
 
   const parsed = read.status === 'parsed' ? read.parsed : null;
   const imageText = read.imageText;
+  const fromStory = input.imageLabel.toLowerCase().includes('story');
   if (!parsed && input.imageUrl && !input.caption && !imageText) {
-    return { outcome: 'not-a-special', detail: 'The photo had no readable text.' };
+    return {
+      outcome: 'not-a-special',
+      detail: fromStory ? 'The story had no readable text.' : 'The photo had no readable text.',
+    };
   }
 
-  const label = specialScanLabel(parsed, Boolean(imageText));
+  const label = specialScanLabel(parsed, Boolean(imageText), fromStory);
   const notes: string[] = [];
   const existing = await prisma.facebookFoodSpecialImport.findUnique({
     where: { facebookPostId: input.facebookPostId },
@@ -498,7 +482,6 @@ async function loadPublicPageUrl(): Promise<string | null> {
 
 async function considerSpecial(input: {
   timezone: string;
-  emailing: boolean;
   seen: Set<string>;
   facebookPostId: string;
   permalink: string | null;
@@ -545,7 +528,7 @@ async function considerSpecial(input: {
     imageUrl: input.imageUrl,
     postedAt: input.postedAt,
     timezone: input.timezone,
-    imageLimitDetail: 'Photo reading paused until the next hour. This check already read 6 photos.',
+    imageLimitDetail: 'Photo reading paused until the next check. This check already read 6 photos.',
     imageReads: input.imageReads,
     useImageRead: input.useImageRead,
   });
@@ -556,11 +539,12 @@ async function considerSpecial(input: {
     return { emailed: false, outcome: 'page-code', detail: 'Page code, not a caption.' };
   }
   if (read.status === 'empty' || read.status === 'none') {
+    const source = input.imageLabel.toLowerCase().includes('story') ? 'story' : 'photo';
     const detail = read.status === 'none' && read.imageText
-      ? 'The photo was read. It was not a food special or a Broncos pot luck.'
+      ? `The ${source} was read. It was not a food special or a Broncos pot luck.`
       : input.caption
         ? 'The caption was not a food special or a Broncos pot luck.'
-        : 'The photo had no readable text.';
+        : `The ${source} had no readable text.`;
     return { emailed: false, outcome: 'not-a-special', detail };
   }
   const parsed = read.parsed;
@@ -595,14 +579,6 @@ async function considerSpecial(input: {
   }
 
   const kind = football ? 'football game' : 'food special';
-  if (!input.emailing) {
-    return {
-      emailed: false,
-      outcome: 'waiting',
-      detail: `Saved a ${kind} for review: ${row.title}. The approval email goes out between 7:00 AM and 7:00 PM.`,
-    };
-  }
-
   const sent = await deliverReviewEmail(row);
   if (!sent) {
     return { emailed: false, outcome: 'email-failed', detail: 'The review email did not send.' };
@@ -854,11 +830,11 @@ export function buildFoodSpecialReviewEmail(input: {
 
 async function sendFoodSpecialReadyEmail(row: FacebookFoodSpecialImportRecord): Promise<boolean> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.RESEND_FROM?.trim();
+  const from = resendFromAddress('admin')?.value;
   const to = foodSpecialNotifyEmails();
   const base = siteBase();
   if (!apiKey || !from || to.length === 0 || !base) {
-    console.error('Food special email skipped. Set RESEND_API_KEY, RESEND_FROM, and NEXTAUTH_URL.');
+    console.error('Food special email skipped. Set RESEND_API_KEY, RESEND_FROM_ADMIN, and NEXTAUTH_URL.');
     return false;
   }
 

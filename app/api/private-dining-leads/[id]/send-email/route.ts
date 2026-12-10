@@ -12,6 +12,7 @@ import {
 } from '@/lib/private-dining-notifications';
 import { getUserIdForLeadNote } from '@/lib/private-dining-lead-timeline';
 import { leadBlockedForOwner } from '@/lib/private-dining-lead-access';
+import { resendFromAddress } from '@/lib/resend-from';
 
 async function requireAdminAccess() {
   const session = await getServerSession(authOptions);
@@ -26,8 +27,7 @@ async function requireAdminAccess() {
 }
 
 function getFromAddress() {
-  const from = process.env.RESEND_FROM?.trim();
-  return from && from.length > 0 ? from : null;
+  return resendFromAddress('events')?.value ?? null;
 }
 
 function isLikelyEmail(s: string): boolean {
@@ -83,7 +83,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   const from = getFromAddress();
   if (!apiKey || !from) {
     return NextResponse.json(
-      { error: 'Email not configured. Set RESEND_API_KEY and RESEND_FROM.' },
+      { error: 'Email not configured. Set RESEND_API_KEY and RESEND_FROM_EVENTS.' },
       { status: 500 }
     );
   }

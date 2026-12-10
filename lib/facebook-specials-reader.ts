@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { facebookPageTarget, normalizeVisitorCookie, type PublicFacebookPost } from '@/lib/facebook-public-page';
-import { fetchVisitorFacebookPosts } from '@/lib/facebook-visitor';
+import { describeStories, mergeStoryPosts } from '@/lib/facebook-stories';
+import { fetchVisitorFacebookPosts, fetchVisitorFacebookStories } from '@/lib/facebook-visitor';
 
 const READER_KEY = 'facebook_specials_reader';
 const VISITOR_KEY = 'facebook_visitor_session';
@@ -218,7 +219,24 @@ export async function readSpecialsPage(pageUrl: string, limits?: { posts?: numbe
   const read = await fetchVisitorFacebookPosts(pageUrl, visitor.cookie);
   if (!read.ok) return read;
   const postLimit = limits?.posts ?? 10;
-  return { ok: true, posts: read.posts.slice(0, postLimit), storiesNote: null };
+  const storyLimit = limits?.stories ?? 10;
+  const posts = read.posts.slice(0, postLimit);
+  if (storyLimit <= 0) return { ok: true, posts, storiesNote: null };
+
+  let stories: { posts: PublicFacebookPost[]; videosWithoutStill: number; problem: string | null };
+  try {
+    stories = await fetchVisitorFacebookStories(pageUrl, visitor.cookie, storyLimit);
+  } catch (error) {
+    console.error('Facebook stories could not be opened:', error instanceof Error ? error.message : error);
+    stories = { posts: [], videosWithoutStill: 0, problem: 'Could not open the story tray.' };
+  }
+
+  const merged = mergeStoryPosts(posts, stories.posts, storyLimit);
+  const included = merged.length - posts.length;
+  const storiesNote = stories.problem
+    ? `Stories were not included: ${stories.problem}`
+    : describeStories(included, stories.videosWithoutStill);
+  return { ok: true, posts: merged, storiesNote };
 }
 
 async function saveReader(reader: SpecialsReader): Promise<void> {

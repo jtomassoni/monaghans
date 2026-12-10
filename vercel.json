@@ -4,7 +4,7 @@
   "crons": [
     {
       "path": "/api/cron/facebook-food-special",
-      "schedule": "0 * * * *"
+      "schedule": "*/5 * * * *"
     }
   ]
 }
