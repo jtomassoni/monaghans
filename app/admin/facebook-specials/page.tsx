@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { getPermissions } from '@/lib/permissions';
 import { FACEBOOK_PUBLIC_PAGE_KEY } from '@/lib/facebook-public-page';
 import { groupPollsByDay, readPollResults } from '@/lib/facebook-special-poll';
+import { facebookHistoryCutoff } from '@/lib/facebook-history';
 import { loadVisitorLogin } from '@/lib/facebook-specials-reader';
 import { getCompanyTimezone } from '@/lib/timezone';
 import AdminPageHeader from '@/components/admin-page-header';
@@ -26,7 +27,11 @@ export default async function FacebookSpecialsPage({
   const [setting, login, polls, timeZone] = await Promise.all([
     prisma.setting.findUnique({ where: { key: FACEBOOK_PUBLIC_PAGE_KEY } }),
     loadVisitorLogin(),
-    prisma.facebookSpecialPoll.findMany({ orderBy: { ranAt: 'desc' }, take: 500 }),
+    prisma.facebookSpecialPoll.findMany({
+      where: { ranAt: { gte: facebookHistoryCutoff() } },
+      orderBy: { ranAt: 'desc' },
+      select: { id: true, ranAt: true, ok: true, summary: true, results: true },
+    }),
     getCompanyTimezone(),
   ]);
 

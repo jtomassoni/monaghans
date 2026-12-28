@@ -168,7 +168,7 @@ export default function FacebookSpecialsPanel({
       <form onSubmit={saveLogin} className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
         <h2 className="text-sm font-medium text-gray-700 dark:text-gray-200">Facebook login</h2>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          The check runs every 5 minutes and opens the page the same way your browser does. Paste the cookie from a facebook.com request while you are logged in. It stays on the server and is only used to read this page.
+          The check runs every 15 minutes and opens the page the same way your browser does. Paste the cookie from a facebook.com request while you are logged in. It stays on the server and is only used to read this page.
         </p>
         <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
           In Chrome, open Facebook, then View, Developer, Developer Tools, Network. Reload, click the first facebook.com request, and copy the request header named cookie.
@@ -211,7 +211,7 @@ export default function FacebookSpecialsPanel({
           Public Facebook page
         </label>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          Paste the page URL. Scan the last 24 hours to see each post’s content type. The scan does not send email or add specials. The check runs every 5 minutes and emails as soon as it finds a special.
+          Paste the page URL. Scan the last 24 hours to see each post’s content type. The scan does not send email or add specials. The check runs every 15 minutes and emails as soon as it finds a special.
         </p>
         <input
           id="facebook-page-url"
@@ -244,7 +244,7 @@ export default function FacebookSpecialsPanel({
       <section>
         <h2 className="text-sm font-medium text-gray-700 dark:text-gray-200">Check history</h2>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-          Open a check, then open any post for the full text. Expand posts opens every post in that check.
+          Open a check, then open any post for the saved excerpt. History older than 7 days is cleared. Expand posts opens every post in that check.
         </p>
         {days.length === 0 ? (
           <p className="mt-4 rounded-2xl border border-dashed border-gray-300 px-4 py-6 text-sm text-gray-500 dark:border-gray-600 dark:text-gray-400">

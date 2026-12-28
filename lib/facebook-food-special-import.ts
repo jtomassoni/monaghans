@@ -5,8 +5,14 @@ import { prisma } from '@/lib/prisma';
 import { reviewMessage, specialScanLabel, type ParsedSpecialSource } from '@/lib/facebook-special-source';
 import { interpretFacebookSpecial } from '@/lib/interpret-facebook-special';
 import { FACEBOOK_PUBLIC_PAGE_KEY } from '@/lib/facebook-public-page';
-import { isPageCode, pollPostText, type FacebookSpecialPollRecord, type FacebookSpecialPollResult } from '@/lib/facebook-special-poll';
+import { compactPollResult, isPageCode, pollPostText, type FacebookSpecialPollRecord, type FacebookSpecialPollResult } from '@/lib/facebook-special-poll';
 import { readSpecialsPage } from '@/lib/facebook-specials-reader';
+import {
+  clearFacebookHistoryOlderThan,
+  loadSeenFacebookPosts,
+  rememberSeenFacebookPosts,
+  shouldRememberFacebookOutcome,
+} from '@/lib/facebook-history';
 import { readImageText } from '@/lib/read-image-text';
 import {
   footballGameDescription,
@@ -43,6 +49,7 @@ export interface FacebookFoodSpecialImportRecord {
   postedAt: Date;
   status: string;
   specialId: string | null;
+  notifiedAt: Date | null;
 }
 
 export function foodSpecialNotifyEmails(): string[] {
@@ -96,6 +103,11 @@ export async function pollFacebookForFoodSpecials(): Promise<{
   checked: number;
   emailed: number;
 }> {
+  try {
+    await clearFacebookHistoryOlderThan();
+  } catch (error) {
+    console.error('Facebook history cleanup failed:', error);
+  }
   let record: FacebookSpecialPollRecord;
   try {
     record = await checkFacebookSpecials();
@@ -125,6 +137,11 @@ export async function scanFacebookSpecialsLastDay(): Promise<{
   checked: number;
   emailed: number;
 }> {
+  try {
+    await clearFacebookHistoryOlderThan();
+  } catch (error) {
+    console.error('Facebook history cleanup failed:', error);
+  }
   let record: FacebookSpecialPollRecord;
   try {
     record = await classifyRecentSpecials();
@@ -159,15 +176,28 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
     };
   }
 
-  const read = await readSpecialsPage(pageUrl);
+  const read = await readSpecialsPage(pageUrl, { posts: 8, stories: 4 });
   if (!read.ok) {
     return { ok: false, summary: read.reason, checked: 0, emailed: 0, results: [] };
   }
 
   const timezone = await getCompanyTimezone();
   const seen = new Set<string>();
+  const remembered = await loadSeenFacebookPosts();
+  const postIds = read.posts.map((post) => post.id).filter(Boolean);
+  const [imports, published] = await Promise.all([
+    postIds.length
+      ? prisma.facebookFoodSpecialImport.findMany({ where: { facebookPostId: { in: postIds } } })
+      : Promise.resolve([]),
+    postIds.length
+      ? prisma.facebookPost.findMany({ where: { postId: { in: postIds } }, select: { postId: true } })
+      : Promise.resolve([]),
+  ]);
+  const importByPostId = new Map(imports.map((row) => [row.facebookPostId, row]));
+  const publishedIds = new Set(published.map((row) => row.postId));
   let imageReads = 0;
   const results: FacebookSpecialPollResult[] = [];
+  const newlySeen: string[] = [];
   let emailed = 0;
 
   for (const post of read.posts) {
@@ -177,7 +207,7 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
       results.push({
         postId: post.id,
         excerpt: text.excerpt,
-        message: text.message,
+        message: '',
         permalink: post.permalink,
         outcome: 'error',
         detail: 'Facebook returned a post time that could not be read.',
@@ -188,10 +218,22 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
       results.push({
         postId: post.id,
         excerpt: text.excerpt,
-        message: text.message,
+        message: '',
         permalink: post.permalink,
         outcome: 'too-old',
         detail: 'Older than 36 hours, so it was left alone.',
+      });
+      if (post.id) newlySeen.push(post.id);
+      continue;
+    }
+    if (remembered[post.id] && !importByPostId.get(post.id)) {
+      results.push({
+        postId: post.id,
+        excerpt: text.excerpt,
+        message: '',
+        permalink: post.permalink,
+        outcome: 'already-seen',
+        detail: 'This post was already classified.',
       });
       continue;
     }
@@ -204,6 +246,8 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
       caption: post.message.trim(),
       postedAt,
       imageLabel: post.imageLabel,
+      existing: importByPostId.get(post.id) ?? null,
+      postedByApp: publishedIds.has(post.id),
       imageReads: () => imageReads,
       useImageRead: () => {
         imageReads += 1;
@@ -211,15 +255,18 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
     });
     if (check.outcome === 'page-code') continue;
     if (check.emailed) emailed += 1;
+    if (shouldRememberFacebookOutcome(check.outcome)) newlySeen.push(post.id);
     results.push({
       postId: post.id,
       excerpt: text.excerpt,
-      message: text.message,
+      message: '',
       permalink: post.permalink,
       outcome: check.outcome,
       detail: check.detail,
     });
   }
+
+  await rememberSeenFacebookPosts(remembered, newlySeen);
 
   const sentIds = new Set(results.filter((result) => result.outcome === 'emailed').map((result) => result.postId));
   const pending = await prisma.facebookFoodSpecialImport.findMany({
@@ -276,7 +323,7 @@ async function classifyRecentSpecials(): Promise<FacebookSpecialPollRecord> {
       results.push({
         postId: post.id,
         excerpt: text.excerpt,
-        message: text.message,
+        message: '',
         permalink: post.permalink,
         outcome: 'error',
         detail: 'Facebook returned a post time that could not be read.',
@@ -287,7 +334,7 @@ async function classifyRecentSpecials(): Promise<FacebookSpecialPollRecord> {
       results.push({
         postId: post.id,
         excerpt: text.excerpt,
-        message: text.message,
+        message: '',
         permalink: post.permalink,
         outcome: 'too-old',
         detail: 'Older than 24 hours, so this scan left it out.',
@@ -311,7 +358,7 @@ async function classifyRecentSpecials(): Promise<FacebookSpecialPollRecord> {
     results.push({
       postId: post.id,
       excerpt: text.excerpt,
-      message: text.message,
+      message: '',
       permalink: post.permalink,
       outcome: classified.outcome,
       detail: classified.detail,
@@ -454,8 +501,6 @@ async function understandPost(input: {
   return { status: 'parsed', parsed: read.parsed, imageText };
 }
 
-const POLL_HISTORY_DAYS = 180;
-
 async function saveSpecialPoll(record: FacebookSpecialPollRecord): Promise<void> {
   try {
     await prisma.facebookSpecialPoll.create({
@@ -464,11 +509,9 @@ async function saveSpecialPoll(record: FacebookSpecialPollRecord): Promise<void>
         summary: record.summary.slice(0, 500),
         checked: record.checked,
         emailed: record.emailed,
-        results: JSON.stringify(record.results),
+        results: JSON.stringify(record.results.map(compactPollResult)),
       },
     });
-    const cutoff = new Date(Date.now() - POLL_HISTORY_DAYS * 24 * 60 * 60 * 1000);
-    await prisma.facebookSpecialPoll.deleteMany({ where: { ranAt: { lt: cutoff } } });
   } catch (error) {
     console.error('Facebook specials check could not be saved to the history log:', error);
   }
@@ -489,6 +532,8 @@ async function considerSpecial(input: {
   caption: string;
   postedAt: Date;
   imageLabel: string;
+  existing: FacebookFoodSpecialImportRecord | null;
+  postedByApp: boolean;
   imageReads: () => number;
   useImageRead: () => void;
 }): Promise<{ emailed: boolean; outcome: string; detail: string }> {
@@ -503,9 +548,7 @@ async function considerSpecial(input: {
     return { emailed: false, outcome: 'empty', detail: 'No caption or photo.' };
   }
 
-  const existing = await prisma.facebookFoodSpecialImport.findUnique({
-    where: { facebookPostId: input.facebookPostId },
-  });
+  const existing = input.existing;
   if (existing?.notifiedAt || existing?.status === 'applied' || existing?.status === 'dismissed') {
     const detail = existing.status === 'applied'
       ? 'This post was already added.'
@@ -515,11 +558,7 @@ async function considerSpecial(input: {
     return { emailed: false, outcome: 'already-seen', detail };
   }
 
-  const postedByApp = await prisma.facebookPost.findUnique({
-    where: { postId: input.facebookPostId },
-    select: { id: true },
-  });
-  if (postedByApp) {
+  if (input.postedByApp) {
     return { emailed: false, outcome: 'posted-by-site', detail: 'This site published the post, so it was skipped.' };
   }
 

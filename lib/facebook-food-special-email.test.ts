@@ -20,6 +20,7 @@ describe('buildFoodSpecialReviewEmail', () => {
         postedAt: new Date('2026-11-17T16:00:00Z'),
         status: 'pending',
         specialId: null,
+        notifiedAt: null,
       },
     });
 
@@ -52,6 +53,7 @@ describe('buildFoodSpecialReviewEmail', () => {
         postedAt: new Date('2026-11-18T18:00:00Z'),
         status: 'pending',
         specialId: null,
+        notifiedAt: null,
       },
     });
 

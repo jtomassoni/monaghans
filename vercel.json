@@ -4,7 +4,11 @@
   "crons": [
     {
       "path": "/api/cron/facebook-food-special",
-      "schedule": "*/5 * * * *"
+      "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/facebook-cleanup",
+      "schedule": "20 8 * * *"
     }
   ]
 }

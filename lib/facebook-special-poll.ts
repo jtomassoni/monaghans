@@ -26,6 +26,17 @@ export function pollPostText(message: string): { excerpt: string; message: strin
   };
 }
 
+export function compactPollResult(result: FacebookSpecialPollResult): FacebookSpecialPollResult {
+  return {
+    postId: result.postId,
+    excerpt: result.excerpt,
+    message: '',
+    permalink: result.permalink,
+    outcome: result.outcome,
+    detail: result.detail.slice(0, 300),
+  };
+}
+
 export function isLoggedPageCode(result: { excerpt?: string; message?: string; detail?: string; outcome?: string }): boolean {
   if (result.outcome === 'page-code') return true;
   if (result.detail === 'Page code, not a caption.') return true;

@@ -19,6 +19,7 @@
     "db:sync": "tsx scripts/sync-db-schema.ts",
     "db:seed": "tsx scripts/seed.ts",
     "db:setup": "tsx scripts/setup-local-db.ts",
+    "db:clear-facebook-history": "tsx scripts/clear-facebook-history.ts",
     "db:reset": "tsx scripts/reset-db.ts",
     "db:studio": "prisma studio",
     "test:setup": "tsx scripts/setup-test-db.ts",

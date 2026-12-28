@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { chooseManagedPage, oauthQueryValue, type ManagedPage } from './facebook-specials-reader';
-import { groupPollsByDay, isLoggedPageCode, oauthStatePurpose, pollPostText, readablePollExcerpt, readablePollSummary } from './facebook-special-poll';
+import { compactPollResult, groupPollsByDay, isLoggedPageCode, oauthStatePurpose, pollPostText, readablePollExcerpt, readablePollSummary } from './facebook-special-poll';
 
 describe('oauthQueryValue', () => {
   it('keeps a plus sign in the Facebook code', () => {
@@ -58,6 +58,19 @@ describe('readable poll log', () => {
     assert.ok(text.message.includes('Come hungry.'));
     assert.ok(text.excerpt.endsWith('...'));
     assert.ok(text.excerpt.length < text.message.length);
+  });
+
+  it('stores the excerpt and drops the full post body', () => {
+    const compact = compactPollResult({
+      postId: '1',
+      excerpt: "Today's special is carnitas.",
+      message: "Today's special is carnitas. Come hungry and bring friends.",
+      permalink: 'https://facebook.com/post/1',
+      outcome: 'not-a-special',
+      detail: 'The caption was not a food special or a Broncos pot luck.',
+    });
+    assert.equal(compact.message, '');
+    assert.equal(compact.excerpt, "Today's special is carnitas.");
   });
 
   it('drops page code from the log and leaves other results', () => {
