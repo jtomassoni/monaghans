@@ -1,7 +1,7 @@
 /**
  * Pull a food special out of a Facebook page post.
- * Returns null when the post is not a food special. A person still confirms
- * before anything is published, so a close guess is more useful than a miss.
+ * Returns null when the post is not a food special. A close guess is more
+ * useful than a miss, because a found special is added and then emailed.
  */
 
 export interface ParsedFoodSpecial {

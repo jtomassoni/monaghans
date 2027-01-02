@@ -5,7 +5,7 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 /**
- * Deletes Facebook poll, import, and post rows older than 7 days.
+ * Deletes leftover Facebook poll, import, and post rows older than 7 days.
  * Vercel Cron calls GET with `Authorization: Bearer $CRON_SECRET`.
  */
 async function run(req: NextRequest) {

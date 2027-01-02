@@ -16,6 +16,7 @@ describe('facebook history retention', () => {
     assert.equal(shouldRememberFacebookOutcome('not-a-special'), true);
     assert.equal(shouldRememberFacebookOutcome('already-seen'), true);
     assert.equal(shouldRememberFacebookOutcome('emailed'), true);
+    assert.equal(shouldRememberFacebookOutcome('created'), true);
     assert.equal(shouldRememberFacebookOutcome('error'), false);
     assert.equal(shouldRememberFacebookOutcome('image-limit'), false);
     assert.equal(shouldRememberFacebookOutcome('email-failed'), false);

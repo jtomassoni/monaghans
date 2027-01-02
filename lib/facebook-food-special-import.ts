@@ -5,7 +5,8 @@ import { prisma } from '@/lib/prisma';
 import { reviewMessage, specialScanLabel, type ParsedSpecialSource } from '@/lib/facebook-special-source';
 import { interpretFacebookSpecial } from '@/lib/interpret-facebook-special';
 import { FACEBOOK_PUBLIC_PAGE_KEY } from '@/lib/facebook-public-page';
-import { compactPollResult, isPageCode, pollPostText, type FacebookSpecialPollRecord, type FacebookSpecialPollResult } from '@/lib/facebook-special-poll';
+import { isPageCode, pollPostText, type FacebookSpecialPollRecord, type FacebookSpecialPollResult } from '@/lib/facebook-special-poll';
+import { normalizeFootballKickoff } from '@/lib/facebook-special-schedule';
 import { readSpecialsPage } from '@/lib/facebook-specials-reader';
 import {
   clearFacebookHistoryOlderThan,
@@ -120,7 +121,6 @@ export async function pollFacebookForFoodSpecials(): Promise<{
       results: [],
     };
   }
-  await saveSpecialPoll(record);
   return {
     ok: record.ok,
     reason: record.ok ? undefined : record.summary,
@@ -154,7 +154,6 @@ export async function scanFacebookSpecialsLastDay(): Promise<{
       results: [],
     };
   }
-  await saveSpecialPoll(record);
   return {
     ok: record.ok,
     reason: record.ok ? undefined : record.summary,
@@ -268,23 +267,29 @@ async function checkFacebookSpecials(): Promise<FacebookSpecialPollRecord> {
 
   await rememberSeenFacebookPosts(remembered, newlySeen);
 
-  const sentIds = new Set(results.filter((result) => result.outcome === 'emailed').map((result) => result.postId));
-  const pending = await prisma.facebookFoodSpecialImport.findMany({
-    where: { status: 'pending', notifiedAt: null },
+  const sentIds = new Set(
+    results.filter((result) => result.outcome === 'created' || result.outcome === 'emailed').map((result) => result.postId)
+  );
+  const unfinished = await prisma.facebookFoodSpecialImport.findMany({
+    where: {
+      OR: [{ status: 'pending' }, { status: 'applied', notifiedAt: null }],
+    },
   });
-  for (const row of pending) {
+  for (const row of unfinished) {
     if (sentIds.has(row.facebookPostId)) continue;
-    const sent = await deliverReviewEmail(row);
+    const published = await publishImportRecord(row);
+    if (!published.ok) continue;
+    const sent = await deliverCreatedEmail(published.row);
     if (!sent) continue;
     emailed += 1;
     sentIds.add(row.facebookPostId);
   }
 
   const countLabel = results.length === 1 ? '1 post' : `${results.length} posts`;
-  const emailLabel = emailed === 1 ? 'Emailed 1.' : `Emailed ${emailed}.`;
+  const createdLabel = emailed === 1 ? 'Created and emailed 1.' : `Created and emailed ${emailed}.`;
   const summary = results.length === 0
     ? 'Facebook returned no posts.'
-    : `Checked ${countLabel}. ${emailLabel}`;
+    : `Checked ${countLabel}. ${createdLabel}`;
   return {
     ok: true,
     summary: read.storiesNote ? `${summary} ${read.storiesNote}` : summary,
@@ -375,8 +380,8 @@ async function classifyRecentSpecials(): Promise<FacebookSpecialPollRecord> {
   const countLabel = recent.length === 1 ? '1 post from the last 24 hours' : `${recent.length} posts from the last 24 hours`;
   const foundLabel = found.length ? found.join(', ') : 'No food specials or football games';
   const summary = recent.length === 0
-    ? 'Last 24 hours scan. No posts from the last 24 hours. This scan does not send email.'
-    : `Last 24 hours scan. ${countLabel}. ${foundLabel}. This scan does not send email.`;
+    ? 'Last 24 hours scan. No posts from the last 24 hours. This scan does not add specials or send email.'
+    : `Last 24 hours scan. ${countLabel}. ${foundLabel}. This scan does not add specials or send email.`;
   return {
     ok: true,
     summary: read.storiesNote ? `${summary} ${read.storiesNote}` : summary,
@@ -440,7 +445,7 @@ async function classifySpecial(input: {
   });
   if (existing?.status === 'applied') notes.push('This post was already added.');
   else if (existing?.status === 'dismissed') notes.push('This post was skipped earlier.');
-  else if (existing?.notifiedAt) notes.push('A review email was already sent.');
+  else if (existing?.notifiedAt) notes.push('This post was already handled.');
   const postedByApp = await prisma.facebookPost.findUnique({
     where: { postId: input.facebookPostId },
     select: { id: true },
@@ -501,22 +506,6 @@ async function understandPost(input: {
   return { status: 'parsed', parsed: read.parsed, imageText };
 }
 
-async function saveSpecialPoll(record: FacebookSpecialPollRecord): Promise<void> {
-  try {
-    await prisma.facebookSpecialPoll.create({
-      data: {
-        ok: record.ok,
-        summary: record.summary.slice(0, 500),
-        checked: record.checked,
-        emailed: record.emailed,
-        results: JSON.stringify(record.results.map(compactPollResult)),
-      },
-    });
-  } catch (error) {
-    console.error('Facebook specials check could not be saved to the history log:', error);
-  }
-}
-
 async function loadPublicPageUrl(): Promise<string | null> {
   const setting = await prisma.setting.findUnique({ where: { key: FACEBOOK_PUBLIC_PAGE_KEY } });
   const url = setting?.value?.trim();
@@ -549,13 +538,14 @@ async function considerSpecial(input: {
   }
 
   const existing = input.existing;
-  if (existing?.notifiedAt || existing?.status === 'applied' || existing?.status === 'dismissed') {
-    const detail = existing.status === 'applied'
-      ? 'This post was already added.'
-      : existing.status === 'dismissed'
-        ? 'This post was skipped earlier.'
-        : 'A review email was already sent.';
-    return { emailed: false, outcome: 'already-seen', detail };
+  if (existing?.status === 'dismissed') {
+    return { emailed: false, outcome: 'already-seen', detail: 'This post was skipped earlier.' };
+  }
+  if (existing?.status === 'applied' && existing.notifiedAt) {
+    return { emailed: false, outcome: 'already-seen', detail: 'This post was already added.' };
+  }
+  if (existing?.status === 'applied' || existing?.status === 'pending') {
+    return finishCreatedImport(existing);
   }
 
   if (input.postedByApp) {
@@ -608,31 +598,81 @@ async function considerSpecial(input: {
           ? footballGameTitle(football.opponent)
           : 'Broncos Game'
         : food!.title,
-      description: football ? football.houseMeal : null,
+      description: football ? football.houseMeal : food!.description,
       priceNotes: football ? football.kickoffLocal : food!.priceNotes,
       postedAt: input.postedAt,
     }));
 
   if (!row) {
-    return { emailed: false, outcome: 'error', detail: 'The review could not be saved.' };
+    return { emailed: false, outcome: 'error', detail: 'The special could not be saved.' };
   }
 
-  const kind = football ? 'football game' : 'food special';
-  const sent = await deliverReviewEmail(row);
-  if (!sent) {
-    return { emailed: false, outcome: 'email-failed', detail: 'The review email did not send.' };
-  }
-  return { emailed: true, outcome: 'emailed', detail: `Emailed a ${kind} for review: ${row.title}` };
+  return finishCreatedImport(row);
 }
 
-async function deliverReviewEmail(row: FacebookFoodSpecialImportRecord): Promise<boolean> {
-  const sent = await sendFoodSpecialReadyEmail(row);
+async function finishCreatedImport(
+  row: FacebookFoodSpecialImportRecord
+): Promise<{ emailed: boolean; outcome: string; detail: string }> {
+  const published = await publishImportRecord(row);
+  if (!published.ok) {
+    return { emailed: false, outcome: 'error', detail: published.error };
+  }
+  const kind = published.row.kind === 'football' ? 'football game' : 'food special';
+  const sent = await deliverCreatedEmail(published.row);
+  if (!sent) {
+    return { emailed: false, outcome: 'email-failed', detail: `Created a ${kind}, but the email did not send.` };
+  }
+  return { emailed: true, outcome: 'created', detail: `Created a ${kind} and emailed: ${published.row.title}` };
+}
+
+async function deliverCreatedEmail(row: FacebookFoodSpecialImportRecord): Promise<boolean> {
+  const sent = await sendFoodSpecialCreatedEmail(row);
   if (!sent) return false;
   await prisma.facebookFoodSpecialImport.update({
     where: { id: row.id },
     data: { notifiedAt: new Date() },
   });
   return true;
+}
+
+async function publishImportRecord(
+  row: FacebookFoodSpecialImportRecord
+): Promise<{ ok: true; row: FacebookFoodSpecialImportRecord } | { ok: false; error: string }> {
+  if (row.status === 'dismissed') {
+    return { ok: false, error: 'This post was skipped. It was not added.' };
+  }
+  if (row.status === 'applied') {
+    return { ok: true, row };
+  }
+
+  const timezone = await getCompanyTimezone();
+  if (row.kind === 'football') {
+    const kickoff = normalizeFootballKickoff(row.priceNotes) || row.priceNotes;
+    const applied = await applyFootballImport(row, {
+      title: footballOpponentDefault(row.title) || row.title,
+      description: row.description,
+      priceNotes: kickoff,
+      timezone,
+      requireHouseMeal: false,
+    });
+    if (!applied.ok) return applied;
+  } else {
+    const title = row.title.trim();
+    if (title.length < 2 || title.length > 120) {
+      return { ok: false, error: 'Add a name for the special.' };
+    }
+    const applied = await applyFoodImport(row, {
+      title,
+      description: blankToNull(row.description || '', 2000),
+      priceNotes: blankToNull(row.priceNotes || '', 80),
+      timezone,
+    });
+    if (!applied.ok) return applied;
+  }
+
+  const updated = await prisma.facebookFoodSpecialImport.findUnique({ where: { id: row.id } });
+  if (!updated) return { ok: false, error: 'The special was added, but the record could not be reloaded.' };
+  return { ok: true, row: updated };
 }
 
 export async function applyFacebookFoodSpecialImport(input: {
@@ -658,18 +698,30 @@ export async function applyFacebookFoodSpecialImport(input: {
   const timezone = await getCompanyTimezone();
 
   if (row.kind === 'football') {
-    return applyFootballImport(row, { title, description, priceNotes, timezone });
+    return applyFootballImport(row, { title, description, priceNotes, timezone, requireHouseMeal: true });
   }
 
-  const dateStr = getCompanyTimezoneDateString(row.postedAt, timezone);
+  return applyFoodImport(row, { title, description, priceNotes, timezone });
+}
+
+async function applyFoodImport(
+  row: FacebookFoodSpecialImportRecord,
+  input: {
+    title: string;
+    description: string | null;
+    priceNotes: string | null;
+    timezone: string;
+  }
+): Promise<{ ok: true; already: boolean } | { ok: false; error: string }> {
+  const dateStr = getCompanyTimezoneDateString(row.postedAt, input.timezone);
   const day = parseAnyDateAsMountainTime(dateStr);
   if (!day) return { ok: false, error: 'Could not read the day of that Facebook post.' };
 
   const special = await prisma.special.create({
     data: {
-      title,
-      description,
-      priceNotes,
+      title: input.title,
+      description: input.description,
+      priceNotes: input.priceNotes,
       type: 'food',
       appliesOn: null,
       startDate: day,
@@ -683,9 +735,9 @@ export async function applyFacebookFoodSpecialImport(input: {
     data: {
       status: 'applied',
       specialId: special.id,
-      title,
-      description,
-      priceNotes,
+      title: input.title,
+      description: input.description,
+      priceNotes: input.priceNotes,
     },
   });
 
@@ -715,15 +767,16 @@ async function applyFootballImport(
     description: string | null;
     priceNotes: string | null;
     timezone: string;
+    requireHouseMeal: boolean;
   }
 ): Promise<{ ok: true; already: boolean } | { ok: false; error: string }> {
   const opponentName = findNflTeam(input.title)?.name ?? input.title;
   const houseMeal = input.description?.trim() || '';
-  const kickoff = input.priceNotes?.trim() || '';
+  const kickoff = (input.requireHouseMeal ? input.priceNotes : normalizeFootballKickoff(input.priceNotes) || input.priceNotes)?.trim() || '';
   if (!/^\d{4}-\d{2}-\d{2}T(?:11:00|14:00|18:00)$/.test(kickoff)) {
     return { ok: false, error: 'Kickoff is 11:00 AM, 2:00 PM, or 6:00 PM.' };
   }
-  if (houseMeal.length < 2) {
+  if (input.requireHouseMeal && houseMeal.length < 2) {
     return { ok: false, error: 'Add what the house is providing for the pot luck.' };
   }
 
@@ -816,7 +869,7 @@ function escapeHtml(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
-export function buildFoodSpecialReviewEmail(input: {
+export function buildFoodSpecialCreatedEmail(input: {
   row: FacebookFoodSpecialImportRecord;
   link: string;
   postedLabel: string;
@@ -827,17 +880,20 @@ export function buildFoodSpecialReviewEmail(input: {
   const price = row.priceNotes?.trim() || '(none)';
   const parsedLines = football
     ? [
-        'Kind: Football special',
+        'Kind: Football game',
         `Opponent: ${footballOpponentDefault(row.title) || '(none)'}`,
         `House meal: ${description}`,
         `Kickoff: ${formatKickoff(price)}`,
       ]
     : [`Name: ${row.title}`, `Price: ${price}`];
-  const subject = football ? `Football special ready: ${row.title}` : `Food special ready: ${row.title}`;
-  const action = football ? 'Add this football game' : 'Add it for that day';
+  const subject = football ? `Football game added: ${row.title}` : `Food special added: ${row.title}`;
+  const intro = football
+    ? 'A football game was added from Facebook. Check that it looks right.'
+    : 'A food special was added from Facebook. Check that it looks right.';
+  const action = football ? 'Check the calendar' : 'Check food specials';
 
   const text = [
-    `A Facebook post is ready to review.`,
+    intro,
     ``,
     `Full post`,
     `Posted: ${postedLabel}`,
@@ -846,20 +902,20 @@ export function buildFoodSpecialReviewEmail(input: {
     ``,
     row.rawMessage,
     ``,
-    `What the parser pulled out`,
+    `What was added`,
     ...parsedLines,
     ``,
     `${action}: ${link}`,
   ].join('\n');
 
   const html = `
-    <p style="margin:0 0 16px;">A Facebook post is ready to review.</p>
+    <p style="margin:0 0 16px;">${escapeHtml(intro)}</p>
     <p style="margin:0 0 8px;font-size:13px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:#6b7280;">Full post</p>
     <p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Posted ${escapeHtml(postedLabel)}</p>
     ${row.imageUrl ? `<p style="margin:0 0 12px;"><img src="${escapeHtml(row.imageUrl)}" alt="" style="max-width:100%;border-radius:10px;" /></p>` : '<p style="margin:0 0 12px;font-size:13px;color:#6b7280;">Photo: (none)</p>'}
     <p style="margin:0;padding:12px 14px;background:#f9fafb;border-radius:10px;white-space:pre-wrap;color:#111827;">${escapeHtml(row.rawMessage)}</p>
     ${row.permalink ? `<p style="margin:12px 0 0;font-size:13px;"><a href="${escapeHtml(row.permalink)}">View on Facebook</a></p>` : '<p style="margin:12px 0 0;font-size:13px;color:#6b7280;">No Facebook link</p>'}
-    <p style="margin:22px 0 8px;font-size:13px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:#6b7280;">What the parser pulled out</p>
+    <p style="margin:22px 0 8px;font-size:13px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:#6b7280;">What was added</p>
     ${parsedLines.map((line) => `<p style="margin:0 0 4px;">${escapeHtml(line)}</p>`).join('')}
     <p style="margin:16px 0 0;"><a href="${escapeHtml(link)}" style="display:inline-block;background:#dc2626;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 18px;border-radius:10px;">${escapeHtml(action)}</a></p>
   `;
@@ -867,7 +923,7 @@ export function buildFoodSpecialReviewEmail(input: {
   return { subject, text, html };
 }
 
-async function sendFoodSpecialReadyEmail(row: FacebookFoodSpecialImportRecord): Promise<boolean> {
+async function sendFoodSpecialCreatedEmail(row: FacebookFoodSpecialImportRecord): Promise<boolean> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
   const from = resendFromAddress('admin')?.value;
   const to = foodSpecialNotifyEmails();
@@ -877,7 +933,7 @@ async function sendFoodSpecialReadyEmail(row: FacebookFoodSpecialImportRecord): 
     return false;
   }
 
-  const link = `${base}/food-specials/import/${signFoodSpecialImport(row.id)}`;
+  const link = row.kind === 'football' ? `${base}/admin?view=list` : `${base}/admin/food-specials`;
   const timezone = await getCompanyTimezone();
   const postedLabel = new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
@@ -887,7 +943,7 @@ async function sendFoodSpecialReadyEmail(row: FacebookFoodSpecialImportRecord): 
     hour: 'numeric',
     minute: '2-digit',
   }).format(row.postedAt);
-  const { subject, text, html } = buildFoodSpecialReviewEmail({ row, link, postedLabel });
+  const { subject, text, html } = buildFoodSpecialCreatedEmail({ row, link, postedLabel });
 
   try {
     const resend = new Resend(apiKey);

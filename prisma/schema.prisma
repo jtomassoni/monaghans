@@ -102,7 +102,7 @@ model FacebookPost {
   @@index([pageId])
 }
 
-// A Facebook post waiting for a one-click confirm. kind is "food" or "football".
+// A Facebook post that was read for a food special or football game. kind is "food" or "football".
 model FacebookFoodSpecialImport {
   id             String    @id @default(cuid())
   facebookPostId String    @unique
@@ -123,7 +123,7 @@ model FacebookFoodSpecialImport {
   @@index([status])
 }
 
-// One row per Facebook specials check, kept for 7 days so the admin log can be read later.
+// Unused leftover from earlier Facebook specials checks. New checks are not saved here.
 model FacebookSpecialPoll {
   id       String   @id @default(cuid())
   ranAt    DateTime @default(now())

@@ -1,6 +1,6 @@
 /**
  * A Broncos announcement is a pot-luck football game, not a daily food special.
- * Opponent and house meal can be blank. A person confirms both before it is published.
+ * Opponent and house meal can be blank. A found game is added and then emailed.
  */
 
 import { findNflTeam, NFL_TEAMS } from '@/lib/nfl-teams';

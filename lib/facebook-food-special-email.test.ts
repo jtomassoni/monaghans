@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildFoodSpecialReviewEmail } from './facebook-food-special-import';
+import { buildFoodSpecialCreatedEmail } from './facebook-food-special-import';
 
-describe('buildFoodSpecialReviewEmail', () => {
-  it('puts the full post ahead of the parser fields', () => {
-    const { text, html } = buildFoodSpecialReviewEmail({
+describe('buildFoodSpecialCreatedEmail', () => {
+  it('puts the full post ahead of what was added', () => {
+    const { text, html } = buildFoodSpecialCreatedEmail({
       postedLabel: 'Tue, Nov 17, 9:00 AM',
-      link: 'https://example.com/review',
+      link: 'https://example.com/admin/food-specials',
       row: {
         id: 'row-1',
         facebookPostId: 'post-1',
@@ -18,28 +18,30 @@ describe('buildFoodSpecialReviewEmail', () => {
         description: null,
         priceNotes: '$14',
         postedAt: new Date('2026-11-17T16:00:00Z'),
-        status: 'pending',
-        specialId: null,
+        status: 'applied',
+        specialId: 'special-1',
         notifiedAt: null,
       },
     });
 
     const postAt = text.indexOf("Today's special:");
-    const parserAt = text.indexOf('What the parser pulled out');
-    assert.ok(postAt > -1 && parserAt > postAt);
+    const addedAt = text.indexOf('What was added');
+    assert.ok(postAt > -1 && addedAt > postAt);
     assert.match(text, /Come in hungry\./);
+    assert.match(text, /A food special was added from Facebook/);
     assert.match(text, /Name: Fish and chips/);
     assert.doesNotMatch(text, /Description:/);
     assert.match(text, /Price: \$14/);
-    assert.match(html, /What the parser pulled out/);
+    assert.match(text, /Check food specials: https:\/\/example.com\/admin\/food-specials/);
+    assert.match(html, /What was added/);
     assert.match(html, /Fish and chips/);
-    assert.ok(html.indexOf("Today's special:") < html.indexOf('What the parser pulled out'));
+    assert.ok(html.indexOf("Today's special:") < html.indexOf('What was added'));
   });
 
-  it('labels a Broncos post as a football special', () => {
-    const { subject, text } = buildFoodSpecialReviewEmail({
+  it('labels a Broncos post as a football game that was added', () => {
+    const { subject, text } = buildFoodSpecialCreatedEmail({
       postedLabel: 'Wed, Nov 18, 11:00 AM',
-      link: 'https://example.com/review',
+      link: 'https://example.com/admin?view=list',
       row: {
         id: 'row-2',
         facebookPostId: 'post-2',
@@ -51,16 +53,18 @@ describe('buildFoodSpecialReviewEmail', () => {
         description: 'green chile',
         priceNotes: '2026-11-22T14:00',
         postedAt: new Date('2026-11-18T18:00:00Z'),
-        status: 'pending',
-        specialId: null,
+        status: 'applied',
+        specialId: 'event-1',
         notifiedAt: null,
       },
     });
 
-    assert.equal(subject, 'Football special ready: Broncos vs. Chiefs');
-    assert.match(text, /Kind: Football special/);
+    assert.equal(subject, 'Football game added: Broncos vs. Chiefs');
+    assert.match(text, /A football game was added from Facebook/);
+    assert.match(text, /Kind: Football game/);
     assert.match(text, /Opponent: Chiefs/);
     assert.match(text, /House meal: green chile/);
     assert.match(text, /Kickoff: Sun, Nov 22, 2:00 PM/);
+    assert.match(text, /Check the calendar: https:\/\/example.com\/admin\?view=list/);
   });
 });
